@@ -130,13 +130,13 @@ We run the same 6 agents on the same events **with and without Meko**, 10 seeds 
 | Cross-agent learning | none | promoted fingerprints via `si-patterns` |
 | Pattern boost | off | on |
 
-Every call uses the same model, Groq `llama-3.3-70b-versatile` at temperature 0. A run that falls back to another provider is invalid and is rerun. Benchmark runs use local Meko.
+Every call uses the same model, Groq `openai/gpt-oss-120b` at temperature 0. A run that falls back to another provider is invalid and is rerun. Benchmark runs use local Meko.
 
 **Metrics**
 - Caught before takeover.
 - Lead time, the number of events between the first STEP_UP or BLOCK and the takeover. Lead time on the 5 returning attackers is the headline number.
 - False positive rate.
-- Decision quality: agreement with ground truth, plus explanation quality judged by Mistral Large (a different model family).
+- Decision quality: agreement with ground truth, plus explanation quality judged by Mistral Medium (`mistral-medium-2604`, a different model family).
 - Tokens per decision, LLM calls per 100 events, and p50/p95 latency.
 
 Full protocol: [docs/methodology.md](docs/methodology.md). Internals: [docs/architecture.md](docs/architecture.md).
@@ -225,7 +225,7 @@ docs/     architecture.md, methodology.md, build spec and phases
 
 - **Synthetic data.** The data is synthesized logins plus synthetic device, transaction and support layers, with 15 planted campaigns. That is good for a controlled comparison, but it is not proof of production performance.
 - **Small scale.** There are only 5 returning attackers, so the headline lead-time number has wide error bars.
-- **One model family.** Every decision uses Llama 3.3 70B on Groq's free tier.
+- **One model family.** Every decision uses gpt-oss-120b on Groq's free tier.
 - **Thin baselines.** Sampled users average about 6 logins of history, so behavioural baselines, such as usual login hours, are thin.
 
 ## Team

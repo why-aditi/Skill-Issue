@@ -18,6 +18,18 @@ The [README](../README.md) gives the overview. This document covers the internal
 | Web | `web/` | Next.js 15 console. `web/lib/types.ts` mirrors `api/schemas.py`. |
 | Benchmark | `bench/` | `score.py` computes metrics, `export.py` aggregates results to CSV, and `run_e2e.py` runs a full run plus the go/no-go gate. |
 
+## LLM models (pinned)
+
+| Order | Provider | Model | Used for |
+|---|---|---|---|
+| 1 | Groq | `openai/gpt-oss-120b` | Case Analyst and Librarian; every benchmark call, in both conditions |
+| 2 | Mistral | `mistral-small-2603` | Live-demo fallback |
+| 2 | Mistral | `mistral-medium-2604` | Fingerprint drafting fallback; benchmark explanation judge (a different family from the decider) |
+| 3 | GitHub Models | `meta/Llama-3.3-70B-Instruct` | Last-resort fallback |
+| dev | Groq | `openai/gpt-oss-20b` | Unit tests and prompt iteration |
+
+**Change from the spec (Nov 28, 2026).** Groq no longer serves `llama-3.3-70b-versatile` or `llama-3.1-8b-instant`, and Mistral has no `mistral-large`. Model availability was checked against each provider's model list with our keys. Free-tier rate limits for `gpt-oss-120b` still need checking in the Groq console.
+
 ## One event, end to end
 
 1. `POST /runs` creates a `runs` row and starts the replayer as a background task. Only one run can be active at a time; a second request gets 409.
