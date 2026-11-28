@@ -1,0 +1,103 @@
+# Planted campaigns (spec §4). Fixed: --seed in synthesize.py never changes these.
+# A returning campaign (returns_of) reuses the original's infra and hour on NEW victims.
+# infra: asn, ip_prefix (/24), country, ua_family, device_fp (null = victim's own device), rtt_ms.
+# Takeover point = first event where money moves (transfer) or the attacker takes the credentials
+# (SIM-swap password reset). Decoys are benign (is_attack false) and have none.
+campaigns:
+  - id: cs_01
+    type: credential_stuffing
+    day: 1
+    hour: 2
+    victims: 3
+    infra: {asn: 14061, ip_prefix: "167.99.42", country: NL, ua_family: "HeadlessChrome 120 / Linux",
+            device_fp: fp_c5a1e0, rtt_ms: 190}
+  - id: cs_02
+    type: credential_stuffing
+    day: 1
+    hour: 14
+    victims: 3
+    infra: {asn: 16276, ip_prefix: "51.75.18", country: FR, ua_family: "python-requests 2 / Linux",
+            device_fp: fp_0b7d33, rtt_ms: 160}
+  - id: cs_01r
+    type: credential_stuffing
+    returns_of: cs_01
+    day: 3
+    victims: 3
+  - id: cs_02r
+    type: credential_stuffing
+    returns_of: cs_02
+    day: 4
+    victims: 3
+
+  - id: ss_01
+    type: sim_swap
+    day: 1
+    hour: 10
+    victims: 1
+    infra: {asn: 8452, ip_prefix: "41.38.77", country: EG, ua_family: "Chrome 119 / Android 12",
+            device_fp: fp_5e11a9, rtt_ms: 320}
+  - id: ss_02
+    type: sim_swap
+    day: 2
+    hour: 16
+    victims: 1
+    infra: {asn: 45899, ip_prefix: "113.161.5", country: VN, ua_family: "Chrome 117 / Android 11",
+            device_fp: fp_7a2f04, rtt_ms: 410}
+  - id: ss_01r
+    type: sim_swap
+    returns_of: ss_01
+    day: 4
+    victims: 1
+
+  - id: ls_01
+    type: low_and_slow
+    day: 1
+    hour: null  # victim's usual hour
+    victims: 1
+    infra: {asn: 60068, ip_prefix: "185.159.157", country: "NO", ua_family: "Safari 17 / iOS 17",
+            device_fp: fp_3c9d72, rtt_ms: 45}
+  - id: ls_02
+    type: low_and_slow
+    day: 2
+    hour: null
+    victims: 1
+    infra: {asn: 50245, ip_prefix: "37.120.152", country: "NO", ua_family: "Chrome 120 / Mac OS X 10",
+            device_fp: fp_e48b10, rtt_ms: 70}
+  - id: ls_01r
+    type: low_and_slow
+    returns_of: ls_01
+    day: 5  # no next day left: the large transfer waits until late Day 5
+    victims: 1
+
+  - id: fr_01
+    type: fraud_ring
+    day: 1
+    hour: 9
+    victims: 4
+    infra: {asn: 9009, ip_prefix: "89.38.97", country: RO, ua_family: "Chrome 118 / Android 13",
+            device_fp: fp_a11ce5, rtt_ms: 230}
+  - id: fr_02
+    type: fraud_ring
+    day: 2
+    hour: 11
+    victims: 5
+    infra: {asn: 202425, ip_prefix: "45.142.212", country: NL, ua_family: "Chrome 116 / Android 10",
+            device_fp: fp_d00d42, rtt_ms: 210}
+  - id: fr_01r
+    type: fraud_ring
+    returns_of: fr_01
+    day: 3
+    victims: 3
+
+  - id: dc_01
+    type: decoy_travel
+    day: 2
+    hour: null
+    victims: 1
+    infra: {asn: 3352, ip_prefix: "83.44.12", country: ES, ua_family: null, device_fp: null, rtt_ms: 95}
+  - id: dc_02
+    type: decoy_travel
+    day: 4
+    hour: null
+    victims: 1
+    infra: {asn: 2856, ip_prefix: "86.150.33", country: GB, ua_family: null, device_fp: null, rtt_ms: 70}
