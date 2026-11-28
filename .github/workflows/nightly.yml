@@ -1,0 +1,36 @@
+name: nightly-e2e
+# Spec §13: full 5-day run nightly. Skips itself until api.hooks.pipeline is wired.
+on:
+  schedule:
+    - cron: "30 20 * * *" # 02:00 IST, after the 22:00 daily sync
+  workflow_dispatch:
+
+jobs:
+  e2e:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: skill_issue
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd pg_isready --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      DATABASE_URL: postgresql+psycopg://postgres:postgres@localhost:5432/skill_issue
+      # No RBA CSV on the runner: data/sample_rba.py falls back to its RBA-shaped synthetic sample.
+      # Local Meko can't run here, so the nightly uses Meko Cloud; add these as repo secrets.
+      MEKO_MODE: cloud
+      MEKO_URL: ${{ secrets.MEKO_URL }}
+      MEKO_LIBRARIAN_API_KEY: ${{ secrets.MEKO_LIBRARIAN_API_KEY }}
+      MEKO_FIELD_API_KEY: ${{ secrets.MEKO_FIELD_API_KEY }}
+      GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+      - run: uv sync
+      - run: uv run alembic upgrade head
+      - run: uv run python -m data.sample_rba && uv run python -m data.synthesize
+      - run: uv run pytest -q -m e2e -rs

@@ -139,6 +139,8 @@ Every call uses the same model, Groq `llama-3.3-70b-versatile` at temperature 0.
 - Decision quality: agreement with ground truth, plus explanation quality judged by Mistral Large (a different model family).
 - Tokens per decision, LLM calls per 100 events, and p50/p95 latency.
 
+Full protocol: [docs/methodology.md](docs/methodology.md). Internals: [docs/architecture.md](docs/architecture.md).
+
 **Results:** _pending Phase 5 (Dec 18–24)._ They will be reported as mean ± std across the 10 seeds, from `bench/results/summary.csv`, which the Results screen also reads.
 
 Reproduce:
@@ -162,9 +164,7 @@ Requirements:
 ```sh
 git clone https://github.com/why-aditi/Skill-Issue.git && cd Skill-Issue
 cp .env.example .env            # fill in keys; see the comments in the file
-make install                    # Python deps (uv) + web deps (pnpm)
-make data                       # build data/out/events.jsonl (seed 42)
-make load                       # create DB, run migrations, load users + events
+make setup                      # deps (uv + pnpm), data (seed 42), DB create + migrate + load
 make api                        # FastAPI on :8000
 make web                        # Next.js on :3000 (second terminal)
 ```
@@ -182,6 +182,7 @@ meko status        # wait for "Context engine ready"; MCP is at http://127.0.0.1
 
 | Command | Does |
 |---|---|
+| `make setup` | `install` + `data` + `load` in one go |
 | `make test` | pytest (unit, API, simulator, bench). The full 5-day e2e test skips until the agent pipeline is wired |
 | `make lint` | ruff + mypy (strict on `agents/`, `meko/`, `bench/`) |
 | `make e2e` | Playwright UI tests (mocked API; run `pnpm build` in `web/` first) |
@@ -217,7 +218,7 @@ web/      Next.js console
 bench/    metrics, baseline vs Meko export, e2e gate
 kb/       fraud playbooks uploaded to the Meko knowledge base
 tests/    pytest; Playwright tests live in web/tests/
-docs/     build spec and phases (architecture + methodology notes to come)
+docs/     architecture.md, methodology.md, build spec and phases
 ```
 
 ## Limits

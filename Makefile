@@ -1,4 +1,4 @@
-.PHONY: install db data load smoke test lint api web e2e
+.PHONY: setup install db data load smoke test lint api web e2e
 
 install:
 	uv sync
@@ -34,3 +34,6 @@ web:
 
 e2e:
 	cd web && pnpm exec playwright test
+
+setup: install data load  ## one command: deps, dataset sample + synthesis, DB migrate + load
+	@echo "Ready. Run 'make api' and 'make web' in two terminals, then open http://localhost:3000"
