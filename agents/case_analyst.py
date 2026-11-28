@@ -85,6 +85,7 @@ class CaseState(TypedDict, total=False):
     attempts: int
     decision: CaseDecision | None
     llm_error: bool
+    llm_failure: Literal["unavailable", "invalid_output"] | None  # why the LLM gave no decision
     llm_model: str | None
     tokens_in: int
     tokens_out: int
@@ -208,15 +209,20 @@ def _signal_evidence(s: Signal) -> Evidence:
     )
 
 
-def fallback_decision() -> CaseDecision:
-    """§7.5 guardrail: second validation failure -> STEP_UP."""
+def fallback_decision(reason: Literal["unavailable", "invalid_output"] | None = None) -> CaseDecision:
+    """§7.5 guardrail: LLM down or second validation failure -> STEP_UP (the safe default)."""
+    if reason == "unavailable":
+        why = "the AI model was unavailable, so the safe default was used"
+        step = "llm_error: model unavailable (every provider failed); safe default STEP_UP applied"
+    else:
+        why = "the automated analyst could not produce a valid decision, so the safe default was used"
+        step = "llm_error: decision JSON failed validation twice; safe default STEP_UP applied"
     return CaseDecision(
         action="STEP_UP",
         confidence=0.0,
-        why_plain="Stepped up: the automated analyst could not produce a valid decision, so the "
-        "account is asked to verify itself as a precaution.",
+        why_plain=f"Stepped up: {why} and the account is asked to verify itself as a precaution.",
         evidence_ids=[],
-        steps_considered=["llm_error: decision JSON failed validation twice"],
+        steps_considered=[step],
         what_would_change_my_mind="A valid analyst decision on retry.",
     )
 
@@ -511,9 +517,11 @@ def build_case_analyst(
                 # LLMOutputError already includes the router's one repair retry; any LLM failure ends
                 # the attempts here so `fallback` forces STEP_UP.
                 log.warning("case %s: LLM failed (%s): %s", case.case_id, type(exc).__name__, exc)
-                out.update(decision=None, attempts=ca.json_retries + 1, llm_raw=None)
+                out.update(
+                    decision=None, attempts=ca.json_retries + 1, llm_raw=None, llm_failure="unavailable"
+                )
                 if isinstance(exc, LLMOutputError):
-                    out["llm_raw"] = str(exc)[:2000]
+                    out.update(llm_raw=str(exc)[:2000], llm_failure="invalid_output")
             else:
                 out.update(
                     llm_raw=res.text,
@@ -523,6 +531,8 @@ def build_case_analyst(
                     tokens_out=state.get("tokens_out", 0) + res.completion_tokens,
                     llm_latency_ms=state.get("llm_latency_ms", 0) + res.latency_ms,
                 )
+                if out["decision"] is None:
+                    out["llm_failure"] = "invalid_output"
         d = out.get("decision")
         await turn(
             "decide",
@@ -544,7 +554,11 @@ def build_case_analyst(
         return "fallback"
 
     async def fallback(state: CaseState) -> dict[str, Any]:
-        out = {"decision": fallback_decision(), "llm_error": True, "completed_steps": ["fallback"]}
+        out = {
+            "decision": fallback_decision(state.get("llm_failure")),
+            "llm_error": True,
+            "completed_steps": ["fallback"],
+        }
         await turn(
             "fallback",
             state,

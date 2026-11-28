@@ -64,6 +64,29 @@ def plain(x: Evidence) -> str:
     return _first_sentence(x.text)[:200]
 
 
+def degraded_notes(st: Any) -> list[str]:
+    """Plain-English notes for anything that failed or came back empty (failure drills, §15)."""
+    notes = []
+    if st.get("retrieval_error"):
+        notes.append(
+            "Degraded: Meko retrieval failed or timed out, so no signals, fingerprints or playbook "
+            "passages were retrieved; the decision used the gathered events only."
+        )
+    elif st.get("mode") == "meko" and "retrieve" in st.get("completed_steps", []):
+        if not st.get("signals") and not st.get("pattern_matches"):
+            notes.append("No matching attacker fingerprints or prior signals were found in Meko.")
+        elif not st.get("pattern_matches"):
+            notes.append("No matching attacker fingerprints were found in Meko.")
+    if st.get("llm_error"):
+        notes.append(
+            "Degraded: the AI model was unavailable, so the safe default (STEP_UP) was used."
+            if st.get("llm_failure") == "unavailable"
+            else "Degraded: the AI model returned invalid decision JSON twice, so the safe default "
+            "(STEP_UP) was used."
+        )
+    return notes
+
+
 def build_trace(conv: Conversation, artifact_hash: str | None = None) -> CaseTrace | None:
     """CaseTrace from the analyst's conversation turns; None if the case has no decision yet."""
     st = restore_state(conv)
@@ -112,7 +135,7 @@ def build_trace(conv: Conversation, artifact_hash: str | None = None) -> CaseTra
     return CaseTrace(
         verdict_sentence=verdict_sentence(d, user),
         evidence=[EvidenceBullet(text=plain(x), source_kind=x.kind, source_id=x.id) for x in chosen],
-        steps_considered=list(d.steps_considered),
+        steps_considered=[*d.steps_considered, *degraded_notes(st)],
         what_would_change_my_mind=d.what_would_change_my_mind,
         cost=_cost(st, rec),
         technical=_technical(conv, st, rec, artifact_hash),
@@ -143,6 +166,9 @@ def _technical(
         "truncated": bool(st.get("truncated", False)),
         "raw_memory_text": {x.id: x.text for x in mem},
         "playbook_ids": [x.id for x in st.get("playbook_excerpts", [])],
+        "retrieval_error": bool(st.get("retrieval_error", False)),
+        "llm_failure": st.get("llm_failure"),
+        "degraded": degraded_notes(st),
     }
 
 
