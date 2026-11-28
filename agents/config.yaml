@@ -1,0 +1,87 @@
+# Agent weights and thresholds (spec §7: "weights live in agents/config.yaml so they can be tuned
+# without code changes"). Every number cites its spec section. `null` / empty = PLACEHOLDER: the
+# spec gives no value; decide in Phase 2 and note the choice here.
+
+thresholds:
+  signal_write: 0.4          # §3 step 2, §6 datapacks, §7.1: memory_add a signal when final >= 0.4
+  case_open: 0.6             # §3 step 4, §7.5: account risk >= 0.6 opens a case
+  account_window_hours: 24   # §3 step 4, §7.5: rolling window for account risk
+  pattern_check_min_base: 0.2  # §6 call map: context_search only for events with base score >= 0.2
+
+# §7 common contract: boost = weight x best match quality; final = min(1, base + boost)
+pattern_boost:
+  high_band_min: 0.75        # High band: match quality >= 0.75
+  high_weight: 0.35
+  mid_band_min: 0.50         # Mid band: 0.50-0.75
+  mid_weight: 0.15
+
+# §6 call map: pattern check cached per (asn, ip /24, ua family, device) per simulated hour
+pattern_cache:
+  key_fields: [asn, ip_prefix24, ua_family, device_fp]
+  ttl_sim_hours: 1
+
+datapacks:                   # §6 datapacks
+  signals: si-signals
+  patterns: si-patterns
+  playbooks: si-playbooks
+  ops: si-ops
+
+login_sentinel:              # §7.1
+  history_hours: 24          # input: last 24 h of that user's logins
+  weights:
+    new_asn: 0.25
+    new_country: 0.20
+    new_ua_family: 0.15
+    attack_ip: 0.20          # "known attack IP flag" (RBA column, §4)
+    failed_attempts: 0.20
+    unusual_hour: 0.10
+    rtt_country_mismatch: 0.10
+  failed_attempts_min: 3     # failed attempts in last 10 min >= 3
+  failed_window_min: 10
+  usual_hour_tolerance_h: 2  # outside usual +-2 h
+  rtt_mismatch_ms: null      # PLACEHOLDER: spec says "RTT inconsistent with country", no number
+
+device:                      # §7.2
+  weights:
+    never_seen: 0.30
+    emulator_headless_ua: 0.35
+    shared_device: 0.35      # fraud-ring signal
+  shared_min_other_users: 2  # device shared with >= 2 other users today
+  emulator_ua_markers: []    # PLACEHOLDER: spec gives no list (§6 examples: HeadlessChrome; data has python-requests)
+
+transaction:                 # §7.3
+  weights:
+    new_payee: 0.25
+    amount_over_avg: 0.30
+    test_after_risky_login: 0.30
+    transfer_after_payee_add: 0.25
+    first_after_credential_change: 0.30
+  amount_avg_multiple: 3.0   # amount > 3x user average
+  test_amount_max: 2.0       # small "test" amount (< 2)
+  test_window_h: 1           # within 1 h of a risky login
+  payee_transfer_window_min: 30  # transfer within 30 min of payee add
+  credential_change_window_h: null  # PLACEHOLDER: "first transaction after a password or phone change", no window given
+  # "risky login": spec does not define it; assumed to mean a login signal >= thresholds.signal_write (Phase 2)
+
+support:                     # §7.4
+  weights:
+    contact_change: 0.30
+    after_risky_login: 0.30
+    urgency_language: 0.15
+    caller_mismatch: 0.25
+  risky_login_window_h: 24   # request within 24 h of a risky login
+  urgency_keywords: []       # PLACEHOLDER: spec says "keyword list", gives none
+
+case_analyst:                # §7.5
+  gather_hours: 48           # user profile and last 48 h of events
+  query_top_features: 3      # patterns+playbooks query built from the top 3 features
+  playbook_excerpts: 3       # top 3 passages
+  json_retries: 1            # schema validation with one retry, then STEP_UP + llm_error
+  fallback_action: STEP_UP   # never silently ALLOW
+
+librarian:                   # §7.6 + §6 self-learning loop
+  promote_min_cases: 2       # >= 2 confirmed cases, or
+  promote_min_cases_with_attack_ip: 1  # 1 case plus an attack-IP flag
+  auto_approve_delay_sim_hours: 2      # benchmark mode: auto-approve after 2 h of event time
+  weak_search_max_score: 0.50          # selflearning_shortfalls: best score < 0.50
+  selflearn_replays_per_min: 10        # ~10 replays a minute per datapack per user
