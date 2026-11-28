@@ -9,9 +9,9 @@ from pydantic import BaseModel
 
 Messages = list[dict[str, str]]
 # default: Groq gpt-oss-120b (Case Analyst, Librarian, every benchmark call)
-# large:   mistral-medium-2604 (fingerprint drafting, benchmark explanation judge)
+# large:   Groq qwen3.8-27b (fingerprint drafting, benchmark explanation judge; different family)
 # dev:     Groq gpt-oss-20b (prompt iteration)
-# Pinned per docs/architecture.md "LLM models (pinned)"; Groq dropped Llama, Mistral has no large.
+# Pinned per docs/architecture.md "LLM models (pinned)"; Groq dropped Llama; Mistral API is paid-only.
 ModelTier = Literal["default", "large", "dev"]
 
 

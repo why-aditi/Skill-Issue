@@ -1,4 +1,4 @@
-"""The one LLM entry point (spec §8): Groq -> Mistral -> Groq Qwen, disk cache, token buckets.
+"""The one LLM entry point (spec §8): Groq gpt-oss -> Groq Qwen, disk cache, token buckets.
 
 Rules implemented here:
 - Keys are rotated within a provider before switching provider (GROQ_API_KEY, then GROQ_API_KEY_2).
@@ -48,13 +48,13 @@ DEFAULT_CACHE_DIR = Path(__file__).parent / ".cache"
 TIERS: dict[ModelTier, list[tuple[str, str]]] = {
     "default": [
         ("groq", "groq/openai/gpt-oss-120b"),
-        ("mistral", "mistral/mistral-small-2603"),
         ("groq", "groq/qwen/qwen3.8-27b"),  # own per-model Groq quota
     ],
     "large": [
-        ("mistral", "mistral/mistral-medium-2604"),
-        ("groq", "groq/openai/gpt-oss-120b"),
+        # Qwen first: the benchmark judge must be a different family from the gpt-oss decider
+        # (call it with allow_fallback=False so it never falls back to gpt-oss).
         ("groq", "groq/qwen/qwen3.8-27b"),
+        ("groq", "groq/openai/gpt-oss-120b"),
     ],
     "dev": [("groq", "groq/openai/gpt-oss-20b")],
 }
@@ -130,7 +130,6 @@ class LLMRouter:
         load_dotenv()
         providers = [
             Provider("groq", _env_keys("GROQ_API_KEY", "GROQ_API_KEY_2")),
-            Provider("mistral", _env_keys("MISTRAL_API_KEY")),
         ]
         if cache_only is None:
             cache_only = os.getenv("DEMO_MODE", "false").strip().lower() in {"1", "true", "yes"}

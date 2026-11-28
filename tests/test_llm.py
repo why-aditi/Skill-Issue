@@ -53,12 +53,12 @@ class FakeCompletion:
 
 
 GROQ = "groq/openai/gpt-oss-120b"
-MISTRAL = "mistral/mistral-small-2603"
+QWEN = "groq/qwen/qwen3.8-27b"
 
 
 def make_router(tmp_path: Path, **kw: Any) -> tuple[LLMRouter, MemoryCallLogger]:
     log = MemoryCallLogger()
-    providers = [Provider("groq", ["g1", "g2"]), Provider("mistral", ["m1"]), Provider("github", ["h1"])]
+    providers = [Provider("groq", ["g1", "g2"])]
     kw.setdefault("retry_base_s", 0.0)
     return LLMRouter(providers, cache_dir=tmp_path / "cache", logger=log, **kw), log
 
@@ -93,7 +93,7 @@ async def test_call_logs_and_caches(tmp_path: Path, monkeypatch: pytest.MonkeyPa
 def test_cache_key_covers_model_temperature_prompt_json_mode() -> None:
     base = cache_key(GROQ, 0.0, MSGS, False)
     assert base == cache_key(GROQ, 0.0, [dict(m) for m in MSGS], False)
-    assert base != cache_key(MISTRAL, 0.0, MSGS, False)
+    assert base != cache_key(QWEN, 0.0, MSGS, False)
     assert base != cache_key(GROQ, 0.2, MSGS, False)
     assert base != cache_key(GROQ, 0.0, [{"role": "user", "content": "other"}], False)
     assert base != cache_key(GROQ, 0.0, MSGS, True)
@@ -109,19 +109,19 @@ async def test_rotates_groq_keys_before_switching_provider(
     assert [c["api_key"] for c in fake.calls] == ["g1", "g2"]
 
 
-async def test_falls_back_to_mistral(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_falls_back_to_qwen(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     patch(
         monkeypatch,
         {
             (GROQ, "g1"): [RuntimeError("down")],
             (GROQ, "g2"): [RuntimeError("down")],
-            (MISTRAL, "m1"): ["mistral says"],
+            (QWEN, "g1"): ["qwen says"],
         },
     )
     router, log = make_router(tmp_path)
     r = await router.complete(MSGS, purpose="x")
-    assert (r.provider, r.model, r.fell_back) == ("mistral", MISTRAL, True)
-    assert log.records[0].provider == "mistral"
+    assert (r.provider, r.model, r.fell_back) == ("groq", QWEN, True)
+    assert log.records[0].model == QWEN
 
 
 async def test_benchmark_mode_raises_instead_of_falling_back(
@@ -132,7 +132,7 @@ async def test_benchmark_mode_raises_instead_of_falling_back(
         {
             (GROQ, "g1"): [RuntimeError("down")],
             (GROQ, "g2"): [RuntimeError("down")],
-            (MISTRAL, "m1"): ["should not be used"],
+            (QWEN, "g1"): ["should not be used"],
         },
     )
     router, log = make_router(tmp_path, allow_fallback=False)
@@ -223,11 +223,10 @@ async def test_token_bucket_throttles() -> None:
 def test_from_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("GROQ_API_KEY", "a")
     monkeypatch.setenv("GROQ_API_KEY_2", "b")
-    monkeypatch.setenv("MISTRAL_API_KEY", "")
     monkeypatch.setenv("DEMO_MODE", "true")
     router = LLMRouter.from_env(cache_dir=tmp_path, logger=MemoryCallLogger())
     assert router.providers["groq"].keys == ["a", "b"]
-    assert "mistral" not in router.providers
+    assert set(router.providers) == {"groq"}
     assert router.cache_only and router.allow_fallback
 
 

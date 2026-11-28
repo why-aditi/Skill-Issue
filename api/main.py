@@ -569,7 +569,7 @@ def get_selflearning(s: DB, day: int | None = None, run_id: str | None = None) -
     return [SelfLearnOut.model_validate(r, from_attributes=True) for r in s.scalars(q)]
 
 
-LLM_KEYS = {"groq": "GROQ_API_KEY", "mistral": "MISTRAL_API_KEY", "github": "GITHUB_MODELS_TOKEN"}
+LLM_KEYS = {"groq": "GROQ_API_KEY"}
 
 
 @app.get("/health", response_model=Health)
