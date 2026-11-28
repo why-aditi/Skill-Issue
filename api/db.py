@@ -171,5 +171,6 @@ class SelfLearning(Base):
     verdict: Mapped[str | None] = mapped_column(String)  # improved | unchanged | ...
 
 
-engine = create_engine(DATABASE_URL, pool_pre_ping=True)
+# Sessions in UTC so simulated times serialize as Z regardless of the host's timezone.
+engine = create_engine(DATABASE_URL, pool_pre_ping=True, connect_args={"options": "-c timezone=utc"})
 SessionLocal = sessionmaker(engine, expire_on_commit=False)
