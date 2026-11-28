@@ -1,6 +1,6 @@
 # Agent weights and thresholds (spec §7: "weights live in agents/config.yaml so they can be tuned
-# without code changes"). Every number cites its spec section. `null` / empty = PLACEHOLDER: the
-# spec gives no value; decide in Phase 2 and note the choice here.
+# without code changes"). Every number cites its spec section. Values the spec does not give are
+# marked "OUR CHOICE" (Phase 2 decisions, tunable).
 
 thresholds:
   signal_write: 0.4          # §3 step 2, §6 datapacks, §7.1: memory_add a signal when final >= 0.4
@@ -39,7 +39,8 @@ login_sentinel:              # §7.1
   failed_attempts_min: 3     # failed attempts in last 10 min >= 3
   failed_window_min: 10
   usual_hour_tolerance_h: 2  # outside usual +-2 h
-  rtt_mismatch_ms: null      # PLACEHOLDER: spec says "RTT inconsistent with country", no number
+  rtt_mismatch_ms: 300       # OUR CHOICE (spec gives no number): home-country login with RTT >= 300 ms
+                             # is inconsistent with it (roaming SIM / VPN exit abroad; kb/false-positive-guide.md)
 
 device:                      # §7.2
   weights:
@@ -47,7 +48,10 @@ device:                      # §7.2
     emulator_headless_ua: 0.35
     shared_device: 0.35      # fraud-ring signal
   shared_min_other_users: 2  # device shared with >= 2 other users today
-  emulator_ua_markers: []    # PLACEHOLDER: spec gives no list (§6 examples: HeadlessChrome; data has python-requests)
+  # OUR CHOICE (spec gives no list): case-insensitive substrings of ua_family; a device event with
+  # payload.emulator=true also counts. Covers the §6 example (HeadlessChrome) and data/campaigns.yaml.
+  emulator_ua_markers: [headlesschrome, phantomjs, python-requests, selenium, puppeteer, playwright,
+                        curl/, go-http-client, scrapy, emulator]
 
 transaction:                 # §7.3
   weights:
@@ -60,17 +64,21 @@ transaction:                 # §7.3
   test_amount_max: 2.0       # small "test" amount (< 2)
   test_window_h: 1           # within 1 h of a risky login
   payee_transfer_window_min: 30  # transfer within 30 min of payee add
-  credential_change_window_h: null  # PLACEHOLDER: "first transaction after a password or phone change", no window given
-  # "risky login": spec does not define it; assumed to mean a login signal >= thresholds.signal_write (Phase 2)
+  credential_change_window_h: 24  # OUR CHOICE (spec gives no window): first txn within 24 h after a
+                                  # password reset or phone change (support kinds password_reset, phone_change)
+  # "risky login" (spec does not define it): OUR CHOICE = a Login Sentinel final score >= thresholds.signal_write (0.4)
 
-support:                     # §7.4
+support_channel:             # §7.4 (key matches api.schemas.AgentName "support_channel")
   weights:
     contact_change: 0.30
     after_risky_login: 0.30
     urgency_language: 0.15
     caller_mismatch: 0.25
   risky_login_window_h: 24   # request within 24 h of a risky login
-  urgency_keywords: []       # PLACEHOLDER: spec says "keyword list", gives none
+  # OUR CHOICE (spec says "keyword list", gives none): case-insensitive substrings of payload.text;
+  # seeded from kb/ato-typology.md ("urgent", "locked out", "need access now") and the planted SIM-swap tickets.
+  urgency_keywords: [urgent, right now, immediately, hurry, asap, "can't wait", emergency, locked out,
+                     access now, as soon as possible]
 
 case_analyst:                # §7.5
   gather_hours: 48           # user profile and last 48 h of events

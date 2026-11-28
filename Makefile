@@ -24,7 +24,7 @@ test:
 
 lint:
 	uv run ruff check .
-	uv run mypy agents meko bench api data sim
+	uv run mypy agents meko llm bench api data sim
 
 api:
 	uv run uvicorn api.main:app --reload --port 8000

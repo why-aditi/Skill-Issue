@@ -1,0 +1,229 @@
+"""bench/run.py without Postgres or network: data prep, run_e2e and DB finalization are faked."""
+
+import csv
+import json
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+import bench.run as br
+from bench.run_e2e import E2EResult
+from bench.score import Dec
+from data.schema import Event, Truth
+from llm import FakeLLM, LLMResult, LLMUnavailableError
+from meko import FakeMeko
+
+T0 = datetime(2026, 1, 1, tzinfo=UTC)
+GROQ = LLMResult(text="{}", parsed={"action": "ALLOW"}, provider="groq", model=br.GROQ_70B[1])
+
+
+def test_parse_seeds() -> None:
+    assert br.parse_seeds("1..10") == list(range(1, 11))
+    assert br.parse_seeds("3,1,2,2") == [1, 2, 3]
+    assert br.parse_seeds("1..3,7") == [1, 2, 3, 7]
+    for bad in ("x", "5..1", "1-3"):
+        with pytest.raises(ValueError):
+            br.parse_seeds(bad)
+
+
+async def test_guard_accepts_groq_70b_and_keeps_decisions() -> None:
+    dec = {"action": "STEP_UP", "why_plain": "new ASN", "evidence_ids": ["ev_1"]}
+    g = br.GuardedLLM(
+        FakeLLM([GROQ.model_copy(update={"parsed": dec}), GROQ.model_copy(update={"cached": True})])
+    )
+    await g.complete([{"role": "user", "content": "case json"}], purpose="case_analyst", run_id="r1")
+    await g.complete([{"role": "user", "content": "x"}], purpose="librarian")
+    assert g.invalid_reasons == [] and (g.live_calls, g.cache_hits) == (1, 1)
+    assert [d["decision"] for d in g.decisions] == [dec] and g.decisions[0]["run_id"] == "r1"
+
+
+async def test_guard_flags_other_provider_fallback_and_unavailable() -> None:
+    def responder(messages: Any, purpose: str) -> Any:
+        if purpose == "quota":
+            raise LLMUnavailableError("429")
+        if purpose == "fb":
+            return GROQ.model_copy(update={"fell_back": True})
+        return "plain"  # FakeLLM answers as provider "fake"
+
+    g = br.GuardedLLM(FakeLLM(responder))
+    await g.complete([], purpose="other")
+    await g.complete([], purpose="fb")
+    with pytest.raises(LLMUnavailableError):
+        await g.complete([], purpose="quota")
+    assert len(g.violations) == 2 and len(g.unavailable) == 1
+    assert "fake/fake" in g.violations[0]
+
+
+def test_condition_config_ablation_disables_promotion() -> None:
+    from agents.config import get_config
+
+    cfg = get_config()
+    assert br.condition_config("meko", cfg) is cfg
+    abl = br.condition_config(br.ABLATION, cfg)
+    assert abl.librarian.promote_min_cases == br.NEVER and cfg.librarian.promote_min_cases == 2
+    assert abl.librarian.promote_min_cases_with_attack_ip == br.NEVER
+
+
+@pytest.mark.parametrize(
+    ("condition", "mode", "has_meko"),
+    [("meko", "meko", True), ("baseline", "baseline", False), (br.ABLATION, "meko", True)],
+)
+def test_make_pipeline_injects_llm_cfg_meko(
+    monkeypatch: pytest.MonkeyPatch, condition: str, mode: str, has_meko: bool
+) -> None:
+    seen: dict[str, Any] = {}
+
+    def fake(run_id: str, m: str, bus: Any, **kw: Any) -> str:
+        seen.update(run_id=run_id, mode=m, **kw)
+        return "on_event"
+
+    monkeypatch.setattr(br, "agents_pipeline", lambda: fake)
+    llm = FakeLLM([])
+    _, field = FakeMeko.pair()
+    meko = field if has_meko else None
+    assert br.make_pipeline(condition, llm, meko=meko)("r9", condition, object()) == "on_event"
+    assert seen["mode"] == mode and seen["llm"] is llm and seen["meko"] is meko
+    if has_meko:
+        assert field.run_id == "r9"
+    assert (seen["cfg"].librarian.promote_min_cases == br.NEVER) == (condition == br.ABLATION)
+
+
+def _ev(i: int, h: float, user: str, attack: bool) -> Event:
+    t = Truth(campaign_id="cs_01" if attack else None, is_attack=attack)
+    return Event(event_id=f"ev_{i}", ts=T0 + timedelta(hours=h), day=1, type="login", user_id=user, truth=t)
+
+
+def test_decision_agreement() -> None:
+    events = [_ev(1, 2, "u_a", True), _ev(2, 1, "u_b", False)]
+    decs = [
+        Dec("u_a", "ALLOW", T0 + timedelta(hours=1)),  # before the attack started: ALLOW agrees
+        Dec("u_a", "BLOCK", T0 + timedelta(hours=3)),  # agrees
+        Dec("u_b", "STEP_UP", T0 + timedelta(hours=1)),  # benign escalated: disagrees
+        Dec("u_a", "ALLOW", T0 + timedelta(hours=4)),  # attacked, allowed: disagrees
+    ]
+    assert br.decision_agreement(events, decs) == 0.5
+    assert br.decision_agreement(events, []) == 0.0
+
+
+# ---- run_seed / run_condition / aggregates with the DB faked ----------------
+def _metrics(lead: float) -> list[tuple[str, float, int | None]]:
+    return [("caught_before_takeover", 0.8, None), ("lead_time_mean", lead, None), ("lead_time", lead, 3)]
+
+
+@pytest.fixture
+def faked(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
+    state: dict[str, Any] = {"prepared": [], "cleared": 0, "n": 0, "llm_reply": GROQ}
+
+    def prepare(seed: int) -> dict[str, int]:
+        state["prepared"].append(seed)
+        return {}
+
+    async def fake_run_e2e(mode: str, pipeline: Any, seed: int) -> E2EResult:
+        state["n"] += 1
+        run_id = f"run{state['n']}"
+        on_event = pipeline(run_id, mode, object())
+        await on_event(None)
+        return E2EResult(run_id, 15, 12, 0, 1, {"cs_07": (3, 1)}, 5, 4, metrics=_metrics(float(seed)))
+
+    def fake_pipeline(run_id: str, mode: str, bus: Any, *, llm: Any, **_: Any) -> Any:
+        async def on_event(_: Any) -> None:
+            try:
+                await llm.complete(
+                    [{"role": "user", "content": "evidence json"}], purpose="case_analyst", run_id=run_id
+                )
+            except LLMUnavailableError:
+                pass  # the Case Analyst's STEP_UP fallback swallows it
+
+        return on_event
+
+    def finalize(run_id: str, reasons: list[str]) -> tuple[list[str], float]:
+        return reasons, 0.75
+
+    class Router:
+        def clear_cache(self) -> None:
+            state["cleared"] += 1
+
+        async def complete(self, messages: Any, **kw: Any) -> LLMResult:
+            r = state["llm_reply"]
+            if isinstance(r, Exception):
+                raise r
+            assert isinstance(r, LLMResult)
+            return r
+
+    monkeypatch.setattr(br, "prepare_data", prepare)
+    monkeypatch.setattr(br, "run_e2e", fake_run_e2e)
+    monkeypatch.setattr(br, "finalize_db", finalize)
+    monkeypatch.setattr(br, "agents_pipeline", lambda: fake_pipeline)
+    state["router"] = Router()
+    return state
+
+
+async def test_run_seed_writes_record_and_decisions(faked: dict[str, Any], tmp_path: Path) -> None:
+    faked["llm_reply"] = GROQ.model_copy(update={"parsed": {"action": "BLOCK", "why_plain": "w"}})
+    rec = await br.run_seed("meko", 3, faked["router"], tmp_path)
+    assert rec["valid"] and faked["prepared"] == [3] and faked["cleared"] == 1
+    on_disk = json.loads(br.run_path(tmp_path, "meko", 3).read_text())
+    assert on_disk["metrics"][-1] == ["decision_agreement", 0.75, None]
+    (line,) = br.run_path(tmp_path, "meko", 3).with_suffix(".decisions.jsonl").read_text().splitlines()
+    assert json.loads(line)["decision"]["action"] == "BLOCK" and json.loads(line)["seed"] == 3
+
+
+async def test_run_condition_resumes_and_respects_max_runs(faked: dict[str, Any], tmp_path: Path) -> None:
+    router = faked["router"]
+    done = await br.run_condition("baseline", [1, 2, 3], router, max_runs=2, results_dir=tmp_path)
+    assert [r["seed"] for r in done] == [1, 2]
+    done = await br.run_condition("baseline", [1, 2, 3], router, max_runs=2, results_dir=tmp_path)
+    assert [r["seed"] for r in done] == [3] and faked["prepared"] == [1, 2, 3]
+
+
+async def test_invalid_run_is_rerun_and_quota_stops_loop(faked: dict[str, Any], tmp_path: Path) -> None:
+    router = faked["router"]
+    faked["llm_reply"] = LLMUnavailableError("groq: 429 daily limit")
+    done = await br.run_condition("meko", [1, 2], router, results_dir=tmp_path)
+    assert len(done) == 1 and not done[0]["valid"] and done[0]["quota_exhausted"]
+    assert not br.is_done(tmp_path, "meko", 1)
+    faked["llm_reply"] = GROQ.model_copy(
+        update={"provider": "mistral", "model": "mistral/mistral-small-2503"}
+    )
+    (rec,) = await br.run_condition("meko", [1], router, results_dir=tmp_path)
+    assert not rec["valid"] and "mistral" in rec["invalid_reasons"][0]
+    faked["llm_reply"] = GROQ
+    done = await br.run_condition("meko", [1, 2], router, results_dir=tmp_path)
+    assert [r["seed"] for r in done] == [1, 2] and all(r["valid"] for r in done)
+
+
+async def test_write_aggregates_matches_export_shape(faked: dict[str, Any], tmp_path: Path) -> None:
+    router = faked["router"]
+    await br.run_condition("baseline", [1, 3], router, results_dir=tmp_path)
+    await br.run_condition("meko", [2, 4], router, results_dir=tmp_path)
+    await br.run_condition(br.ABLATION, [5], router, results_dir=tmp_path)
+    faked["llm_reply"] = GROQ.model_copy(update={"fell_back": True})
+    await br.run_condition("meko", [99], router, results_dir=tmp_path)  # invalid: excluded
+
+    assert br.write_aggregates(tmp_path) == {"meko": 2, "baseline": 2, br.ABLATION: 1}
+    with (tmp_path / "summary.csv").open() as f:
+        rows = {r["metric"]: r for r in csv.DictReader(f)}
+    assert list(next(iter(rows.values()))) == [
+        "metric", "baseline_mean", "baseline_std", "meko_mean", "meko_std", "n_baseline", "n_meko",
+    ]  # fmt: skip
+    lead = rows["lead_time_mean"]
+    assert (float(lead["baseline_mean"]), float(lead["meko_mean"]), lead["n_meko"]) == (2.0, 3.0, "2")
+    assert float(rows["decision_agreement"]["meko_mean"]) == 0.75
+    with (tmp_path / "lead_time_by_day.csv").open() as f:
+        assert list(csv.DictReader(f)) == [{"day": "3", "baseline": "2.0", "meko": "3.0"}]
+    with (tmp_path / "summary_no_promotion.csv").open() as f:
+        abl = {r["metric"]: r for r in csv.DictReader(f)}
+    assert float(abl["lead_time_mean"]["meko_mean"]) == 5.0 and abl["lead_time_mean"]["n_meko"] == "1"
+    with (tmp_path / "runs.csv").open() as f:
+        assert {r["seed"] for r in csv.DictReader(f)} == {"1", "2", "3", "4"}
+
+
+def test_main_aggregate_only(tmp_path: Path) -> None:
+    with pytest.raises(SystemExit) as e:
+        br.main(["--aggregate-only", "--results-dir", str(tmp_path), "--seeds", "1"])
+    assert e.value.code == 1  # seed 1 not run yet
+    assert (tmp_path / "summary.csv").exists()
+    with pytest.raises(SystemExit):
+        br.main(["--mode", "baseline", "--ablation", "no-promotion", "--aggregate-only"])

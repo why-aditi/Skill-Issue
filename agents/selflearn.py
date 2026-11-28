@@ -1,0 +1,248 @@
+"""The Librarian's night shift (spec §6 self-learning loop, §7.6 Trigger B), run on `day_end`.
+
+1. selflearning_status(last=1) on si-patterns and si-playbooks -> open `add_context` to-dos.
+2. selflearning_shortfalls -> weak context_searches (best score < 0.50).
+3. Classify each gap: missing fingerprint (draft from this run's confirmed cases via
+   on_confirmed_case) or missing playbook knowledge (LLM writes a general section, appended to the
+   closest kb doc and re-uploaded; campaign infrastructure is scrubbed out).
+4. selflearning_verify(log_id) -> before/after -> `selflearning` row + `selflearn_result`.
+5. ~10 replays/min per datapack: sleep between verifies (`replay_sleep_s`, 0 in tests).
+
+Fallback when the selflearning_* tools are unavailable (MekoToolError, e.g. not on Cloud): the same
+loop over probe queries, weak = context_search match_quality < 0.50, before/after = re-running it.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import re
+from collections.abc import Sequence
+from dataclasses import dataclass
+from typing import Literal
+
+from agents.config import AgentsConfig
+from agents.librarian import (
+    AGENT,
+    LibrarianRepo,
+    case_infrastructure,
+    fingerprint_query,
+    on_confirmed_case,
+    playbook_docs,
+)
+from agents.ports import ProfileStore
+from api.schemas import SelfLearnOut
+from llm.models import LLMClient, LLMError
+from meko import MekoClient, MekoToolError, datapack
+from sim.bus import EventBus
+
+log = logging.getLogger(__name__)
+
+GapKind = Literal["fingerprint", "playbook"]
+INFRA_TOKENS = ("asn=", "ip_prefix=", "ip=", "ua_family=", "device_fp=")
+_WORD = re.compile(r"[a-z0-9_]+")
+# Campaign-specific infrastructure that must never reach a playbook.
+_SCRUB = [
+    (re.compile(r"\b\d{1,3}(?:\.\d{1,3}){3}(?:/\d{1,2})?\b"), "[ip]"),
+    (re.compile(r"\b(?:asn|ip_prefix|ip|device_fp|device)\s*[=:]\s*\S+", re.I), "[infrastructure]"),
+    (re.compile(r"\bASN?\s?\d{3,}\b", re.I), "[asn]"),
+    (re.compile(r"\bfp_[A-Za-z0-9_]+"), "[fingerprint]"),
+]
+
+
+@dataclass(frozen=True)
+class Gap:
+    query: str
+    datapacks: list[str]
+    best_score: float
+    log_id: str | None = None
+
+
+def classify_gap(query: str, datapacks: Sequence[str]) -> GapKind:
+    """Fingerprint gap when the search cannot use playbooks, or names infrastructure on si-patterns."""
+    patterns, playbooks = datapack("patterns"), datapack("playbooks")
+    if playbooks not in datapacks:
+        return "fingerprint"
+    if patterns in datapacks and any(t in query.lower() for t in INFRA_TOKENS):
+        return "fingerprint"
+    return "playbook"
+
+
+def scrub(text: str) -> str:
+    for rx, repl in _SCRUB:
+        text = rx.sub(repl, text)
+    return text
+
+
+def _words(text: str) -> set[str]:
+    return set(_WORD.findall(text.lower()))
+
+
+# ---- fills ----------------------------------------------------------------------
+async def _fill_fingerprint(
+    query: str,
+    run_id: str,
+    *,
+    cfg: AgentsConfig,
+    meko: MekoClient,
+    llm: LLMClient,
+    store: ProfileStore,
+    repo: LibrarianRepo,
+    bus: EventBus | None,
+) -> bool:
+    """Draft (or merge) fingerprints from this run's confirmed cases whose infrastructure the query names."""
+    q = query.lower()
+    filled = False
+    for case_id in repo.confirmed_case_ids(run_id):
+        case = repo.get_case(case_id)
+        if case is None:
+            continue
+        events = store.recent_events(case.user_id, cfg.case_analyst.gather_hours, until=case.opened_at)
+        infra, _, _ = case_infrastructure(list(events), store.get_user_profile(case.user_id))
+        named = [v for v in (infra.asn, infra.ip_prefix, infra.device_fp) if v is not None]
+        if not any(str(v).lower() in q or str(v).split("/")[0].rsplit(".", 1)[0] in q for v in named):
+            continue
+        d = await on_confirmed_case(case, cfg=cfg, meko=meko, llm=llm, store=store, repo=repo, bus=bus)
+        filled = filled or d is not None
+    return filled
+
+
+SECTION_SYSTEM = (
+    "You maintain a bank's fraud playbooks. Write general, reusable guidance only: never include "
+    "ASNs, IP addresses, IP ranges, device ids or fingerprint ids, because those belong to one campaign."
+)
+
+
+async def _fill_playbook(query: str, run_id: str, *, meko: MekoClient, llm: LLMClient) -> bool:
+    """Append one self-contained section to the closest playbook and re-upload it."""
+    docs = playbook_docs()
+    if not docs:
+        return False
+    qw = _words(query)
+    name = max(docs, key=lambda n: (len(qw & _words(docs[n])), n))
+    user = (
+        f"An analyst searched the playbooks for: {query!r} and found nothing useful.\n"
+        "Write one short playbook section that answers it: a '## ' heading line, then 2-5 lines of "
+        "'- ' bullets (signals, when to STEP_UP, when to BLOCK). No blank lines, no preamble."
+    )
+    try:
+        res = await llm.complete(
+            [{"role": "system", "content": SECTION_SYSTEM}, {"role": "user", "content": user}],
+            purpose=AGENT,
+            temperature=0.2,
+            run_id=run_id,
+        )
+    except LLMError as exc:
+        log.warning("playbook gap fill LLM failed: %s", exc)
+        return False
+    lines = [ln.rstrip() for ln in scrub(res.text).splitlines() if ln.strip()]
+    if not lines:
+        return False
+    if not lines[0].startswith("#"):
+        lines.insert(0, f"## {query[:80]}")
+    section = "\n".join(lines)  # one block, so the section is retrieved as one passage
+    if section in docs[name]:
+        return False
+    docs[name] = f"{docs[name].rstrip()}\n\n{section}\n"
+    await meko.knowledgebase_upload_document(datapack("playbooks"), name, docs[name])
+    return True
+
+
+# ---- loop -------------------------------------------------------------------------
+async def _shortfalls(meko: MekoClient, cfg: AgentsConfig) -> list[Gap]:
+    """Weak searches from the add_context to-dos, one per distinct query. Raises MekoToolError when
+    the selflearning tools are unavailable."""
+    gaps: dict[str, Gap] = {}
+    for dp in (datapack("patterns"), datapack("playbooks")):
+        status = await meko.selflearning_status(dp, last=1)
+        if not any(t.kind == "add_context" for t in status.todos):
+            continue
+        weak = await meko.selflearning_shortfalls(dp, threshold=cfg.librarian.weak_search_max_score)
+        for e in weak.entries:
+            gaps.setdefault(e.query, Gap(e.query, list(e.datapacks), e.best_score or 0.0, e.log_id))
+    return list(gaps.values())
+
+
+def _default_probes(repo: LibrarianRepo, store: ProfileStore, run_id: str, cfg: AgentsConfig) -> list[Gap]:
+    """Fallback probes: the pattern-check query for each confirmed case's infrastructure."""
+    out: dict[str, Gap] = {}
+    for case_id in repo.confirmed_case_ids(run_id):
+        case = repo.get_case(case_id)
+        if case is None:
+            continue
+        events = store.recent_events(case.user_id, cfg.case_analyst.gather_hours, until=case.opened_at)
+        infra, _, _ = case_infrastructure(list(events), store.get_user_profile(case.user_id))
+        q = fingerprint_query(infra)
+        out.setdefault(q, Gap(q, [datapack("patterns")], 0.0))
+    return list(out.values())
+
+
+def _verdict(before: float, after: float | None) -> str:
+    a = after or 0.0
+    return "improved" if a > before else "worse" if a < before else "unchanged"
+
+
+async def run_night_shift(
+    run_id: str,
+    day: int,
+    *,
+    cfg: AgentsConfig,
+    meko: MekoClient,
+    llm: LLMClient,
+    store: ProfileStore,
+    repo: LibrarianRepo,
+    bus: EventBus | None = None,
+    replay_sleep_s: float | None = None,
+    probes: Sequence[tuple[str, list[str]]] | None = None,
+) -> list[SelfLearnOut]:
+    """One row per gap. `probes` (query, datapacks) only feed the fallback path; by default it probes
+    each confirmed case's fingerprint query."""
+    sleep_s = 60.0 / cfg.librarian.selflearn_replays_per_min if replay_sleep_s is None else replay_sleep_s
+    weak_max = cfg.librarian.weak_search_max_score
+    try:
+        gaps = await _shortfalls(meko, cfg)
+        fallback = False
+    except MekoToolError as exc:
+        log.info("selflearning tools unavailable (%s): match-quality fallback", exc)
+        gaps = (
+            [Gap(q, list(d), 0.0) for q, d in probes] if probes else _default_probes(repo, store, run_id, cfg)
+        )
+        fallback = True
+
+    results: list[SelfLearnOut] = []
+    replays = 0
+    for g in gaps:
+        before = g.best_score
+        if fallback:
+            res = await meko.context_search(g.query, g.datapacks)
+            before = res.match_quality or 0.0
+            if before >= weak_max:
+                continue
+        kind = classify_gap(g.query, g.datapacks)
+        if kind == "fingerprint":
+            filled = await _fill_fingerprint(
+                g.query, run_id, cfg=cfg, meko=meko, llm=llm, store=store, repo=repo, bus=bus
+            )
+        else:
+            filled = await _fill_playbook(g.query, run_id, meko=meko, llm=llm)
+        after: float | None = None
+        verdict = "no_fill"
+        if filled:
+            if replays and sleep_s > 0:
+                await asyncio.sleep(sleep_s)  # §6 step 5 replay rate limit
+            replays += 1
+            if fallback or g.log_id is None:
+                after = (await meko.context_search(g.query, g.datapacks)).match_quality
+                verdict = _verdict(before, after)
+            else:
+                v = await meko.selflearning_verify(g.log_id)
+                before = v.score_before if v.score_before is not None else before
+                after, verdict = v.score_after, v.verdict
+        out = SelfLearnOut(
+            day=day, query=g.query, gap_kind=kind, score_before=before, score_after=after, verdict=verdict
+        )
+        repo.add_selflearn(run_id, out)
+        if bus is not None:
+            bus.publish("selflearn_result", out.model_dump(mode="json"))
+        results.append(out)
+    return results

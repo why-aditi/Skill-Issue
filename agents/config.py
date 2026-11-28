@@ -48,7 +48,7 @@ class LoginSentinelCfg(_Strict):
     failed_attempts_min: int
     failed_window_min: int
     usual_hour_tolerance_h: int
-    rtt_mismatch_ms: int | None
+    rtt_mismatch_ms: int
 
 
 class DeviceCfg(_Strict):
@@ -63,10 +63,10 @@ class TransactionCfg(_Strict):
     test_amount_max: float
     test_window_h: int
     payee_transfer_window_min: int
-    credential_change_window_h: int | None
+    credential_change_window_h: int
 
 
-class SupportCfg(_Strict):
+class SupportChannelCfg(_Strict):
     weights: dict[str, float]
     risky_login_window_h: int
     urgency_keywords: list[str]
@@ -96,7 +96,7 @@ class AgentsConfig(_Strict):
     login_sentinel: LoginSentinelCfg
     device: DeviceCfg
     transaction: TransactionCfg
-    support: SupportCfg
+    support_channel: SupportChannelCfg
     case_analyst: CaseAnalystCfg
     librarian: LibrarianCfg
 

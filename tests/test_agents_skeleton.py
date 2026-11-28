@@ -76,7 +76,7 @@ def test_config_values_from_spec() -> None:
     }
     assert CFG.device.weights == {"never_seen": 0.30, "emulator_headless_ua": 0.35, "shared_device": 0.35}
     assert sum(CFG.transaction.weights.values()) == pytest.approx(1.40)
-    assert CFG.support.weights["urgency_language"] == 0.15
+    assert CFG.support_channel.weights["urgency_language"] == 0.15
     assert CFG.case_analyst.gather_hours == 48 and CFG.case_analyst.json_retries == 1
     assert CFG.librarian.promote_min_cases == 2 and CFG.librarian.auto_approve_delay_sim_hours == 2
     assert CFG.datapacks.signals == "si-signals"
@@ -161,8 +161,6 @@ async def test_pipeline_matches_hook_signature_and_runs() -> None:
     on_event = pipeline("r1", "meko", bus, cfg=CFG)
     assert on_event is not None
     await on_event(Event(event_id="ev_1", ts=T0, day=1, type="login", user_id="u_1"))
-    # stub scores are 0, so only event_scored (Login Sentinel, plus Device, which also sees logins)
-    assert [(n, d["agent"]) for n, d in bus.history] == [
-        ("event_scored", "login_sentinel"),
-        ("event_scored", "device"),
-    ]
+    await on_event.aclose()
+    # no profile, no device_fp: only the Login Sentinel scores it (Device needs a new fingerprint)
+    assert [(n, d["agent"]) for n, d in bus.history] == [("event_scored", "login_sentinel")]

@@ -4,6 +4,9 @@ on:
     branches: [main]
   pull_request:
 
+permissions:
+  contents: read
+
 jobs:
   python:
     runs-on: ubuntu-latest
@@ -21,10 +24,10 @@ jobs:
       DATABASE_URL: postgresql+psycopg://postgres:postgres@localhost:5432/skill_issue
     steps:
       - uses: actions/checkout@v4
-      - uses: astral-sh/setup-uv@v5
+      - uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86 # v5.4.2
       - run: uv sync
       - run: uv run ruff check .
-      - run: uv run mypy agents meko bench api data sim
+      - run: uv run mypy agents meko llm bench api data sim
       - run: uv run alembic upgrade head
       - run: uv run pytest -q -m "not e2e"  # full 5-day run is nightly (spec §13)
 
@@ -35,7 +38,7 @@ jobs:
         working-directory: web
     steps:
       - uses: actions/checkout@v4
-      - uses: pnpm/action-setup@v4
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4.3.0
         with:
           version: 10
       - uses: actions/setup-node@v4

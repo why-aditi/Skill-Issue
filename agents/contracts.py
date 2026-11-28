@@ -9,7 +9,8 @@ from typing import Annotated, Any, Literal
 from pydantic import BaseModel, ConfigDict, Field
 
 Action = Literal["ALLOW", "STEP_UP", "BLOCK"]  # same literal as api.schemas.Action
-SignalAgent = Literal["login_sentinel", "device", "transaction", "support"]
+# Signal-agent subset of api.schemas.AgentName (names must match it exactly).
+SignalAgent = Literal["login_sentinel", "device", "transaction", "support_channel"]
 MatchBand = Literal["high", "mid", "low"]  # §7: High >= 0.75, Mid 0.50-0.75, else no boost
 CaseStatus = Literal["open", "decided", "confirmed", "dismissed"]  # §5 cases.status
 Unit = Annotated[float, Field(ge=0.0, le=1.0)]

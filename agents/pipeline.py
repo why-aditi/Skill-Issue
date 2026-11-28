@@ -1,25 +1,397 @@
 """Per-run event pipeline: signal agents -> aggregator -> case opening -> Case Analyst (spec §3).
 
-`pipeline` matches `api.hooks.pipeline(run_id, mode, bus) -> OnEvent | None`; wiring it into
-api/hooks.py is a one-line change left to the API owner.
+`pipeline(run_id, mode, bus, ...)` matches `api.hooks.pipeline(run_id, mode, bus) -> OnEvent | None`;
+`build_pipeline_from_env` is what api/hooks.py calls (Postgres, both Meko identities, LLMRouter).
 
-SKELETON (Phase 1): pattern check, memory_add, Postgres rows and Meko calls are not wired; with
-the stub scorers every event scores 0, so only `event_scored` is published.
+Per event (awaited by the replayer before the next one):
+  1. each signal agent that accepts the event scores it; when base >= 0.2 (Meko mode) it runs the
+     si-patterns pattern check (field identity, context_search, cached per infra key per sim hour)
+     and rescores with the hits (pattern boost);
+  2. `scores` row + `event_scored`; final >= 0.4 -> si-signals memory (field identity) +
+     `signal_written`; the signal joins the account's 24 h risk window;
+  3. account risk >= 0.6 and no active case -> `cases` row + `case_opened` -> case_analyst.decide_case
+     (librarian identity) -> `decision`;
+  4. benchmark mode: a case whose account has ground-truth attack events is marked confirmed and fed
+     to librarian.on_confirmed_case; drafts due for auto-approval are approved as event time passes.
+`day_end` on the bus -> librarian.nightly_selflearn, finished before the next day's first event.
+
+Baseline mode (§11): no Meko at all (no pattern check, no signal memories, no Librarian); the Case
+Analyst gets the raw history instead. Ground truth (`event.truth`) is read here only for benchmark
+confirmation; scorers and the analyst never see it.
 """
 
 from __future__ import annotations
 
-from agents.aggregator import Aggregator, should_open_case
-from agents.case_analyst import build_case_analyst
-from agents.config import AgentsConfig, get_config
-from agents.contracts import Case, ScoredEvent, Signal
-from agents.ports import LLMPort, MekoPort
-from agents.scorers import Scorer, device, login_sentinel, support, transaction
-from data.schema import Event
-from sim.bus import EventBus
-from sim.replayer import OnEvent
+import asyncio
+import ipaddress
+import logging
+import os
+from collections.abc import Callable, Sequence
+from datetime import datetime, timedelta
+from typing import Any, Literal
 
-SCORERS: tuple[Scorer, ...] = (login_sentinel, device, transaction, support)
+from agents import case_analyst, librarian
+from agents.aggregator import Aggregator
+from agents.config import AgentsConfig, get_config
+from agents.contracts import Case, PatternHit, ScoredEvent, Signal
+from agents.librarian import InMemoryLibrarianRepo, LibrarianRepo
+from agents.ports import ProfileStore
+from agents.scorers import ScoreContext, Scorer, device, login_sentinel, support_channel, transaction
+from agents.store import InMemoryStore
+from api.schemas import CaseSummary, DecisionEvent, ScoreOut, SignalWritten
+from data.schema import Event
+from llm.models import LLMClient
+from meko import FakeMeko, MekoClient, MekoError
+from meko.models import Identity, band
+from sim.bus import EventBus, Message
+
+log = logging.getLogger(__name__)
+
+SCORERS: tuple[Scorer, ...] = (login_sentinel, device, transaction, support_channel)
+Mode = Literal["meko", "baseline"]
+SessionFactory = Callable[[], Any]  # sqlalchemy sessionmaker (context-manager sessions)
+HISTORY_HOURS = 48  # scorer history kept per user; covers every scorer window (max 24 h)
+AUTO_APPROVE_EVERY = timedelta(minutes=10)  # benchmark auto-approve check cadence (event time)
+
+
+def ip_prefix24(ip: str | None) -> str | None:
+    try:
+        addr = ipaddress.ip_address(ip or "")
+    except ValueError:
+        return None
+    return str(ipaddress.ip_network(f"{addr}/24", strict=False)) if addr.version == 4 else None
+
+
+def infra_of(event: Event) -> dict[str, object]:
+    """Event infrastructure in the fingerprint's key names (asn, ip_prefix, ua_family, device_fp)."""
+    vals = {"asn": event.asn, "ip_prefix": ip_prefix24(event.ip), "ua_family": event.ua_family,
+            "device_fp": event.device_fp}
+    return {k: v for k, v in vals.items() if v is not None}
+
+
+def pattern_query(infra: dict[str, object]) -> str:
+    """Same shape as the Librarian's fingerprint_query, so hybrid search matches key=value tokens."""
+    return "ATTACKER FINGERPRINT infrastructure: " + " ".join(f"{k}={v}" for k, v in infra.items())
+
+
+class Pipeline:
+    """The per-run OnEvent coroutine (an instance is awaited with each Event)."""
+
+    def __init__(
+        self,
+        run_id: str,
+        mode: str,
+        bus: EventBus,
+        *,
+        cfg: AgentsConfig | None = None,
+        store: ProfileStore | None = None,
+        meko: MekoClient | None = None,
+        field_meko: MekoClient | None = None,
+        librarian_meko: MekoClient | None = None,
+        llm: LLMClient | None = None,
+        db: SessionFactory | None = None,
+        repo: LibrarianRepo | None = None,
+        benchmark: bool = False,
+    ) -> None:
+        if mode not in ("meko", "baseline"):
+            raise ValueError(f"mode must be meko or baseline, not {mode!r}")
+        self.run_id, self.bus = run_id, bus
+        self.mode: Mode = "meko" if mode == "meko" else "baseline"
+        self.cfg = cfg or get_config()
+        self.store: ProfileStore = store if store is not None else InMemoryStore()
+        meko_on = self.mode == "meko"
+        field, lib = identities(meko, field_meko, librarian_meko) if meko_on else (None, None)
+        self.field, self.lib = field, lib
+        self.llm, self.db, self.benchmark = llm, db, benchmark
+        self.repo: LibrarianRepo = repo if repo is not None else InMemoryLibrarianRepo()
+        self.agg = Aggregator(self.cfg)
+        self.history: dict[str, list[Event]] = {}
+        self.risky_logins: dict[str, list[datetime]] = {}
+        self.devices: dict[tuple[int, str], set[str]] = {}  # (day, device_fp) -> users
+        self.attack_users: set[str] = set()  # ground truth, benchmark confirmation only
+        self.matched: dict[str, set[str]] = {}  # user -> pattern ids over this run's scores
+        self.pattern_cache: dict[tuple[object, ...], list[PatternHit]] = {}
+        self.n_cases = 0
+        self.next_auto_approve: datetime | None = None
+        self._queue: asyncio.Queue[Message] | None = None
+        self._watcher: asyncio.Task[None] | None = None
+
+    # ---- bus watcher: day_end -> nightly self-learning ---------------------------
+    async def _watch(self, q: asyncio.Queue[Message]) -> None:
+        while True:
+            name, data = await q.get()
+            try:
+                if name == "day_end":
+                    await self.nightly(int(data["day"]))
+                if name == "run_end":
+                    return
+            finally:
+                q.task_done()
+
+    async def nightly(self, day: int) -> None:
+        if self.lib is None or self.llm is None:
+            return
+        try:
+            await librarian.nightly_selflearn(
+                self.run_id, day, cfg=self.cfg, meko=self.lib, llm=self.llm, store=self.store,
+                repo=self.repo, bus=self.bus,
+                replay_sleep_s=0 if self.benchmark else None,  # bench runs on local Meko: no rate limit
+            )
+        except Exception:  # noqa: BLE001 - the night shift must not stop the replay
+            log.exception("nightly_selflearn day %d failed", day)
+
+    async def _sync_bus(self) -> None:
+        """Start the watcher on first use; wait until it has handled everything published so far
+        (so a day's self-learning finishes before the next day is scored)."""
+        if self._queue is None:
+            self._queue = self.bus.subscribe(replay=False)
+            self._watcher = asyncio.create_task(self._watch(self._queue))
+        if self._watcher is not None and not self._watcher.done():
+            await self._queue.join()
+
+    async def aclose(self) -> None:
+        if self._watcher is not None:
+            self._watcher.cancel()
+            try:
+                await self._watcher
+            except asyncio.CancelledError:
+                pass
+        if self._queue is not None:
+            self.bus.unsubscribe(self._queue)
+
+    # ---- Meko: pattern check + signal memory --------------------------------------
+    async def pattern_hits(self, event: Event) -> list[PatternHit]:
+        if self.field is None:
+            return []
+        infra = infra_of(event)
+        if not infra:
+            return []
+        pc = self.cfg.pattern_cache
+        names = {"asn": "asn", "ip_prefix24": "ip_prefix", "ua_family": "ua_family", "device_fp": "device_fp"}
+        bucket = int(event.ts.timestamp() // (3600 * pc.ttl_sim_hours))
+        key = (*(infra.get(names.get(f, f)) for f in pc.key_fields), bucket)
+        if key in self.pattern_cache:
+            return self.pattern_cache[key]
+        try:
+            res = await self.field.context_search(pattern_query(infra), [self.cfg.datapacks.patterns])
+        except MekoError as exc:
+            log.warning("pattern check failed for %s: %s", event.event_id, exc)
+            return []  # not cached: retry next time
+        hits = []
+        for h in res.hits:
+            b = band(h.score)
+            if h.source != "memory" or b == "none":
+                continue
+            pid = str(h.metadata.get("pattern_id") or h.id)
+            q = min(1.0, h.score)
+            hits.append(PatternHit(pattern_id=pid, meko_memory_id=h.id, match_quality=q, band=b))
+        self.pattern_cache[key] = hits
+        return hits
+
+    async def write_signal(self, sig: Signal) -> Signal:
+        if self.field is None:
+            return sig
+        s = sig.scored
+        try:
+            mem = await self.field.memory_add(
+                self.cfg.datapacks.signals,
+                sig.memory_text(),
+                metadata={"kind": "signal", "run_id": self.run_id, "event_id": s.event_id,
+                          "user_id": s.user_id, "agent": s.agent, "day": s.day, "score": s.score.final},
+                agent_id=s.agent,
+            )
+        except MekoError as exc:
+            log.warning("signal memory for %s not written: %s", s.event_id, exc)
+            return sig
+        return sig.model_copy(update={"meko_memory_id": mem.memory_id})
+
+    # ---- Postgres ---------------------------------------------------------------
+    def _write(self, rows: Sequence[Any]) -> None:
+        if self.db is None or not rows:
+            return
+        try:
+            with self.db() as s:
+                for r in rows:
+                    s.merge(r)
+                s.commit()
+        except Exception as exc:  # noqa: BLE001 - a DB hiccup must not stop the replay
+            log.warning("pipeline rows not written: %s", exc)
+
+    def _set_case_status(self, case: Case) -> None:
+        if self.db is None:
+            return
+        from api.db import Case as CaseRow
+
+        try:
+            with self.db() as s:
+                if (row := s.get(CaseRow, case.case_id)) is not None:
+                    row.status = case.status
+                    s.commit()
+        except Exception as exc:  # noqa: BLE001
+            log.warning("case %s status not written: %s", case.case_id, exc)
+
+    # ---- per event --------------------------------------------------------------
+    def context(self, event: Event) -> ScoreContext:
+        others = self.devices.get((event.day, event.device_fp or ""), set()) - {event.user_id}
+        return ScoreContext(
+            risky_logins=tuple(self.risky_logins.get(event.user_id, ())),
+            device_other_users=len(others) if event.device_fp else 0,
+        )
+
+    async def score_event(self, event: Event, history: Sequence[Event]) -> list[Signal]:
+        from api.db import ScoreRow
+
+        profile = self.store.get_user_profile(event.user_id)
+        ctx = self.context(event)
+        rows, signals = [], []
+        for mod in SCORERS:
+            if not mod.accepts(event, profile):
+                continue
+            s = mod.score(event, profile, [], history, self.cfg, ctx)
+            if self.field is not None and s.base >= self.cfg.thresholds.pattern_check_min_base:
+                hits = await self.pattern_hits(event)
+                if hits:
+                    s = mod.score(event, profile, hits, history, self.cfg, ctx)
+            scored = ScoredEvent(run_id=self.run_id, event_id=event.event_id, user_id=event.user_id,
+                                 agent=mod.AGENT, ts=event.ts, day=event.day, score=s)
+            out = ScoreOut(event_id=event.event_id, agent=mod.AGENT, base_score=s.base,
+                           pattern_boost=s.boost, final_score=s.final, features=s.features,
+                           matched_pattern_ids=s.matched_pattern_ids)
+            rows.append(ScoreRow(run_id=self.run_id, **out.model_dump()))
+            self.bus.publish("event_scored", out.model_dump(mode="json"))
+            self.matched.setdefault(event.user_id, set()).update(s.matched_pattern_ids)
+            if s.final < self.cfg.thresholds.signal_write:
+                continue
+            if mod.AGENT == "login_sentinel":  # "risky login" = login signal >= 0.4 (our definition)
+                self.risky_logins.setdefault(event.user_id, []).append(event.ts)
+            sig = await self.write_signal(Signal(scored=scored, summary="; ".join(s.reasons)))
+            self.bus.publish("signal_written", SignalWritten(
+                event_id=event.event_id, user_id=event.user_id, agent=mod.AGENT, final_score=s.final,
+                meko_memory_id=sig.meko_memory_id).model_dump(mode="json"))
+            signals.append(sig)
+        self._write(rows)
+        return signals
+
+    def _remember(self, event: Event) -> None:
+        cutoff = event.ts - timedelta(hours=HISTORY_HOURS)
+        h = [e for e in self.history.get(event.user_id, []) if e.ts > cutoff]
+        h.append(event)
+        self.history[event.user_id] = h
+        rl = self.risky_logins.get(event.user_id)
+        if rl:
+            self.risky_logins[event.user_id] = [t for t in rl if t > cutoff]
+        if event.device_fp:
+            self.devices.setdefault((event.day, event.device_fp), set()).add(event.user_id)
+        if event.truth.is_attack:
+            self.attack_users.add(event.user_id)
+
+    async def open_case(self, event: Event, risk: float) -> Case:
+        from api.db import Case as CaseRow
+
+        self.n_cases += 1
+        case = Case(case_id=f"c_{self.run_id}_{self.n_cases:03d}", run_id=self.run_id, user_id=event.user_id,
+                    opened_at=event.ts, trigger_event_id=event.event_id, risk_at_open=risk)
+        self.agg.set_case(case)
+        self._write([CaseRow(**case.model_dump())])
+        self.bus.publish("case_opened", CaseSummary(
+            case_id=case.case_id, run_id=self.run_id, user_id=case.user_id, opened_at=case.opened_at,
+            day=event.day, risk_at_open=risk, status="open", action=None,
+            matched_pattern_ids=sorted(self.matched.get(case.user_id, set()))).model_dump(mode="json"))
+        return case
+
+    async def decide(self, case: Case) -> Case:
+        if self.llm is None:
+            log.warning("case %s left open: no LLM configured", case.case_id)
+            return case
+        try:
+            rec = await case_analyst.decide_case(
+                case, mode=self.mode, cfg=self.cfg, meko=self.lib, llm=self.llm, store=self.store,
+                run_id=self.run_id, prior_signals=list(self.agg.signals.get(case.user_id, [])), db=self.db,
+            )
+        except case_analyst.ChaosKill:  # chaos switch: the case stays open until POST /cases/{id}/resume
+            log.warning("case %s killed mid-workflow (chaos switch); left open for resume", case.case_id)
+            return case
+        d = rec.decision
+        self.bus.publish("decision", DecisionEvent(
+            decision_id=f"d_{case.case_id}", case_id=case.case_id, user_id=case.user_id, action=d.action,
+            confidence=d.confidence, decided_at=rec.decided_at, meko_conversation_id=rec.meko_conversation_id,
+            meko_artifact_hash=rec.meko_artifact_hash, tokens_in=rec.tokens_in, tokens_out=rec.tokens_out,
+            latency_ms=rec.latency_ms).model_dump(mode="json"))
+        case = case.model_copy(update={"status": "decided"})
+        self.agg.set_case(case)
+        return case
+
+    async def confirm(self, case: Case, now: datetime) -> None:
+        """Benchmark mode: ground truth confirms the takeover -> Librarian Trigger A."""
+        case = case.model_copy(update={"status": "confirmed"})
+        self.agg.set_case(case)
+        self._set_case_status(case)
+        if isinstance(self.repo, InMemoryLibrarianRepo):
+            self.repo.cases[case.case_id] = case
+        if self.lib is None or self.llm is None:
+            return
+        try:
+            await librarian.on_confirmed_case(
+                case, cfg=self.cfg, meko=self.lib, llm=self.llm, store=self.store, repo=self.repo,
+                bus=self.bus, run_id=self.run_id, mode=self.mode, benchmark=True, confirmed_at=now,
+            )
+        except Exception:  # noqa: BLE001 - learning must not stop detection
+            log.exception("on_confirmed_case %s failed", case.case_id)
+
+    async def auto_approve(self, now: datetime) -> None:
+        if not self.benchmark or self.lib is None:
+            return
+        if self.next_auto_approve is not None and now < self.next_auto_approve:
+            return
+        self.next_auto_approve = now + AUTO_APPROVE_EVERY
+        try:
+            await librarian.auto_approve_due(now, cfg=self.cfg, meko=self.lib, repo=self.repo, bus=self.bus)
+        except Exception:  # noqa: BLE001
+            log.exception("auto_approve_due failed")
+
+    async def __call__(self, event: Event) -> None:
+        await self._sync_bus()
+        await self.auto_approve(event.ts)
+        if isinstance(self.store, InMemoryStore):
+            self.store.add_event(event)  # the analyst's gather step reads it back
+        history = list(self.history.get(event.user_id, []))
+        signals = await self.score_event(event, history)
+        self._remember(event)
+        if not signals:
+            return
+        risk = None
+        for sig in signals:
+            risk = self.agg.add(sig)
+        assert risk is not None
+        if not self.agg.should_open(risk):
+            return
+        case = await self.decide(await self.open_case(event, risk.risk))
+        if self.benchmark and case.user_id in self.attack_users:
+            await self.confirm(case, event.ts)
+
+
+def _sibling(c: MekoClient, identity: Identity) -> MekoClient:
+    """The other Meko identity next to `c`: same backend for FakeMeko, same URL + env key otherwise."""
+    if isinstance(c, FakeMeko):
+        return FakeMeko(identity, c.backend, logger=c.logger, meter=c.meter, run_id=c.run_id)
+    return MekoClient.from_env(identity, logger=c.logger, meter=c.meter, run_id=c.run_id)
+
+
+def identities(
+    meko: MekoClient | None, field: MekoClient | None = None, lib: MekoClient | None = None
+) -> tuple[MekoClient | None, MekoClient | None]:
+    """(field, librarian) clients. `meko` may be either identity (the bench passes the field one);
+    the missing one is derived from it. Signal agents use field, Case Analyst + Librarian librarian."""
+    if meko is not None:
+        if meko.identity == "field":
+            field = field or meko
+        else:
+            lib = lib or meko
+    if field is None and lib is not None:
+        field = _sibling(lib, "field")
+    if lib is None and field is not None:
+        lib = _sibling(field, "librarian")
+    return field, lib
 
 
 def pipeline(
@@ -28,48 +400,49 @@ def pipeline(
     bus: EventBus,
     *,
     cfg: AgentsConfig | None = None,
-    meko: MekoPort | None = None,
-    llm: LLMPort | None = None,
-) -> OnEvent | None:
-    """Return the per-event coroutine for this run. `mode` is "meko" or "baseline" (baseline will
-    skip Meko pattern checks in Phase 2)."""
-    cfg = cfg or get_config()
-    agg = Aggregator(cfg)
-    analyst = build_case_analyst(cfg, meko=meko, llm=llm)
-    open_cases: set[str] = set()
+    meko: MekoClient | None = None,
+    llm: LLMClient | None = None,
+    store: ProfileStore | None = None,
+    field_meko: MekoClient | None = None,
+    librarian_meko: MekoClient | None = None,
+    db: SessionFactory | None = None,
+    repo: LibrarianRepo | None = None,
+    benchmark: bool = False,
+) -> Pipeline:
+    """The per-event coroutine for this run. Every dependency is injected (all None = score only:
+    no Meko, no DB, cases left undecided); `llm` is used as given, never rebuilt. `benchmark`: ground
+    truth confirms cases for the Librarian (off: confirmation comes from the analyst button)."""
+    return Pipeline(run_id, mode, bus, cfg=cfg, store=store, meko=meko, field_meko=field_meko,
+                    librarian_meko=librarian_meko, llm=llm, db=db, repo=repo, benchmark=benchmark)
 
-    async def on_event(event: Event) -> None:
-        for mod in SCORERS:
-            if event.type not in mod.EVENT_TYPES:
-                continue
-            s = mod.score(event, None, [], [], cfg)  # Phase 2: profile, pattern hits, history
-            scored = ScoredEvent(
-                run_id=run_id,
-                event_id=event.event_id,
-                user_id=event.user_id,
-                agent=mod.AGENT,
-                ts=event.ts,
-                day=event.day,
-                score=s,
-            )
-            bus.publish("event_scored", scored.model_dump(mode="json"))
-            if s.final < cfg.thresholds.signal_write:
-                continue
-            sig = Signal(scored=scored, summary="; ".join(s.reasons))
-            bus.publish("signal_written", sig.model_dump(mode="json"))
-            risk = agg.add(sig)
-            if should_open_case(risk, cfg) and event.user_id not in open_cases:
-                open_cases.add(event.user_id)
-                case = Case(
-                    case_id=f"c_{run_id}_{len(open_cases):03d}",
-                    run_id=run_id,
-                    user_id=event.user_id,
-                    opened_at=event.ts,
-                    trigger_event_id=event.event_id,
-                    risk_at_open=risk.risk,
-                )
-                bus.publish("case_opened", case.model_dump(mode="json"))
-                out = await analyst.ainvoke({"case": case, "run_id": run_id})
-                bus.publish("decision", out["record"].model_dump(mode="json"))
 
-    return on_event
+def build_pipeline_from_env(
+    run_id: str,
+    mode: str,
+    bus: EventBus,
+    *,
+    cfg: AgentsConfig | None = None,
+    meko: MekoClient | None = None,
+    llm: LLMClient | None = None,
+    benchmark: bool | None = None,
+) -> Pipeline:
+    """Production wiring (api/hooks.py, bench): Postgres via api.db.SessionLocal (profiles, events,
+    scores/cases/decisions/patterns rows), both Meko identities (from `meko` or MEKO_URL + keys; none
+    in baseline), `llm` or LLMRouter.from_env(). `benchmark` defaults to SI_BENCHMARK (on unless 0)."""
+    from agents.librarian import SqlLibrarianRepo
+    from agents.store import SqlProfileStore
+    from api.db import SessionLocal
+
+    if mode == "meko" and meko is None:
+        meko = MekoClient.from_env("librarian", run_id=run_id)
+    if llm is None:
+        from llm.router import LLMRouter
+
+        llm = LLMRouter.from_env()
+    if benchmark is None:
+        benchmark = os.getenv("SI_BENCHMARK", "1").lower() not in ("0", "false", "no")
+    return pipeline(
+        run_id, mode, bus, cfg=cfg, meko=meko if mode == "meko" else None, llm=llm,
+        store=SqlProfileStore(SessionLocal), db=SessionLocal, repo=SqlLibrarianRepo(SessionLocal),
+        benchmark=benchmark,
+    )

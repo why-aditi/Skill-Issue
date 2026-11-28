@@ -1,45 +1,206 @@
 """Case Analyst (LLM, decides) - spec §7.5. LangGraph: gather -> retrieve -> decide -> record.
 
-decide is validated against the strict JSON contract (`CaseDecision`); on failure it retries
-`case_analyst.json_retries` (1) times, then `fallback` forces STEP_UP and flags llm_error
-(never silently ALLOW). Every node appends to `completed_steps` so a resumed case (§7 replay and
-resume) can skip finished steps.
+- gather: user profile + recent events (ProfileStore; 48 h in Meko mode, the whole history in baseline).
+- retrieve: Meko mode -> context_search si-signals for the account, then one context_search over
+  si-patterns + si-playbooks with a query built from the top 3 features (+ the latest login's
+  infrastructure). Baseline mode -> no Meko search: every prior signal and the full kb/ text (§11).
+- decide: ONE `llm.complete(json_mode=True, schema=CaseDecision)` (the router does the one repair
+  retry). Invalid output / LLM down -> `fallback` forces STEP_UP with llm_error (never ALLOW).
+- record: track_token_usage, artifact_put of the case file for non-ALLOW, optional decisions row.
 
-STUB node bodies (Phase 1): no SQL, Meko or LLM calls yet. `decide` only validates `llm_raw`
-(the text the LLM call will put there in Phase 2).
+Runs as the LIBRARIAN Meko identity (§6 two-identity table: Aditi's account runs the Librarian and
+the Case Analyst), so it can also see draft fingerprints; drafts are labelled and the prompt never
+lets a draft justify BLOCK.
+
+Replay and resume (§7): every node writes a conversation turn (content, reasoning, plan, and in
+metadata the completed steps plus the node's output). `resume_case` rebuilds the state from
+`conversation_get` and re-runs the graph; nodes whose output is restored are skipped, so a decided
+case is never sent to the LLM again. `arm_chaos(step)` (or env CASE_ANALYST_KILL_AFTER) kills the
+next case right after that step.
 """
 
 from __future__ import annotations
 
+import asyncio
+import hashlib
+import json
+import logging
 import operator
-from typing import Annotated, Any, Literal, TypedDict
+import os
+import re
+import time
+from collections.abc import Callable, Coroutine, Sequence
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Annotated, Any, Literal, TypedDict, cast
 
 from langgraph.graph import END, START, StateGraph
 from langgraph.graph.state import CompiledStateGraph
-from pydantic import ValidationError
+from pydantic import BaseModel, ValidationError
 
 from agents.config import AgentsConfig
-from agents.contracts import Case, CaseDecision, DecisionRecord, PatternHit, Signal
+from agents.contracts import Case, CaseDecision, DecisionRecord, Signal
 from agents.ports import LLMPort, MekoPort, ProfileStore
+from agents.prompts import Evidence, build_messages
 from data.schema import Event, UserProfile
+from llm.models import LLMClient, LLMError, LLMOutputError
+from meko.client import MekoClient, MekoError
+from meko.models import Conversation, band, datapack
+
+log = logging.getLogger(__name__)
 
 Step = Literal["gather", "retrieve", "decide", "fallback", "record"]
+Mode = Literal["meko", "baseline"]
+STEPS: tuple[Step, ...] = ("gather", "retrieve", "decide", "record")
+KB_DIR = Path(__file__).resolve().parent.parent / "kb"
+MEKO_PROMPT_BUDGET = 6_000  # §8: hard cap on Case Analyst input tokens in Meko mode
+BASELINE_WINDOW_TOKENS = 128_000  # llama-3.3-70b 131k window minus room for the answer
+BASELINE_HISTORY_HOURS = 24 * 365  # "all of the account's events"
+SIGNAL_LIMIT = 10
+PATTERN_PLAYBOOK_LIMIT = 10
+
+
+class ChaosKill(RuntimeError):
+    """Raised by the chaos switch after a node completes (§7 replay and resume demo)."""
 
 
 class CaseState(TypedDict, total=False):
     case: Case  # required input
     run_id: str  # required input
+    mode: Mode
+    conversation_id: str | None
     profile: UserProfile | None
-    events: list[Event]  # last 48 h (gather)
-    signals: list[Signal]  # context_search si-signals (retrieve)
-    pattern_matches: list[PatternHit]  # context_search si-patterns (retrieve)
-    playbook_excerpts: list[dict[str, str]]  # top 3 {id, text} from si-playbooks (retrieve)
-    llm_raw: str | None  # raw LLM text for the current attempt
+    events: list[Event]  # gather
+    signals: list[Evidence]  # retrieve: si-signals hits (baseline: prior signals)
+    pattern_matches: list[Evidence]  # retrieve: si-patterns hits
+    playbook_excerpts: list[Evidence]  # retrieve: top si-playbooks passages (baseline: all of kb/)
+    meko_searches: int
+    retrieval_error: bool
+    llm_raw: str | None  # raw LLM text (Phase-1 stub path reads it when no LLM is wired)
     attempts: int
     decision: CaseDecision | None
     llm_error: bool
+    llm_model: str | None
+    tokens_in: int
+    tokens_out: int
+    llm_latency_ms: int
+    prompt_hash: str | None
+    truncated: bool
     record: DecisionRecord | None
     completed_steps: Annotated[list[Step], operator.add]
+
+
+# ---- state <-> Meko conversation metadata --------------------------------------------------------
+_MODELS: dict[str, type[BaseModel]] = {
+    "case": Case,
+    "profile": UserProfile,
+    "events": Event,
+    "signals": Evidence,
+    "pattern_matches": Evidence,
+    "playbook_excerpts": Evidence,
+    "decision": CaseDecision,
+    "record": DecisionRecord,
+}
+
+
+def _dump(v: Any) -> Any:
+    if isinstance(v, Event):
+        return v.for_agents()  # never ship ground truth to Meko
+    if isinstance(v, BaseModel):
+        return v.model_dump(mode="json")
+    if isinstance(v, list):
+        return [_dump(x) for x in v]
+    return v
+
+
+def _load(key: str, v: Any) -> Any:
+    model = _MODELS.get(key)
+    if model is None or v is None:
+        return v
+    if isinstance(v, list):
+        return [model.model_validate(x) for x in v]
+    return model.model_validate(v)
+
+
+def restore_state(conv: Conversation) -> CaseState:
+    """Replay the conversation's step turns into a CaseState (used by resume and the trace)."""
+    meta = conv.metadata
+    state: dict[str, Any] = {"conversation_id": conv.conversation_id, "completed_steps": []}
+    if "case" in meta:
+        state["case"] = _load("case", meta["case"])
+    state["run_id"] = meta.get("run_id", "")
+    state["mode"] = meta.get("mode", "meko")
+    for msg in conv.messages:
+        step = msg.metadata.get("step")
+        if step is None:
+            continue
+        for k, v in (msg.metadata.get("patch") or {}).items():
+            state[k] = _load(k, v)
+        state["completed_steps"].append(step)
+    return cast(CaseState, state)
+
+
+# ---- helpers ---------------------------------------------------------------------------------------
+_FEATURES = re.compile(r"^features:\s*(.*)$", re.M)
+_KV = re.compile(r"(\w+)=([^,\n]+)")
+_SCORE = re.compile(r"\bscore=([0-9.]+)")
+_FP_ID = re.compile(r"ATTACKER FINGERPRINT (\S+)")
+
+
+def _features(text: str) -> list[tuple[str, str]]:
+    m = _FEATURES.search(text)
+    return [(k, v.strip()) for k, v in _KV.findall(m.group(1))] if m else []
+
+
+def _risk(text: str) -> float | None:
+    m = _SCORE.search(text)
+    return float(m.group(1)) if m else None
+
+
+def pattern_query(signals: Sequence[Evidence], events: Sequence[Event], top: int) -> str:
+    """§7.5: si-patterns + si-playbooks query from the top features, plus the latest login's
+    infrastructure (fingerprints are keyed on asn / ip /24 / ua family / device)."""
+    feats: list[str] = []
+    for s in sorted(signals, key=lambda s: s.score or 0.0, reverse=True):
+        for k, v in _features(s.text):
+            if len(feats) < top and not any(f.startswith(f"{k}=") for f in feats):
+                feats.append(f"{k}={v}")
+    login = next((e for e in reversed(events) if e.type == "login"), events[-1] if events else None)
+    infra: list[str] = []
+    if login is not None:
+        if login.asn is not None:
+            infra.append(f"asn={login.asn}")
+        if login.ip:
+            infra.append("ip_prefix=" + ".".join(login.ip.split(".")[:3]) + ".0/24")
+        if login.ua_family:
+            infra.append(f"ua_family={login.ua_family}")
+        if login.device_fp:
+            infra.append(f"device_fp={login.device_fp}")
+    return " ".join(["attacker fingerprint", *feats, *infra])
+
+
+def kb_sections(kb_dir: Path = KB_DIR) -> list[Evidence]:
+    """Full playbook text for baseline mode, one Evidence per `## ` section (id `<file>#<n>`)."""
+    out: list[Evidence] = []
+    for path in sorted(kb_dir.glob("*.md")):
+        if path.name.lower() == "readme.md":
+            continue
+        chunks = re.split(r"(?m)^(?=## )", path.read_text(encoding="utf-8"))
+        out += [
+            Evidence(id=f"{path.name}#{i}", kind="playbook", text=c.strip())
+            for i, c in enumerate(chunks)
+            if c.strip()
+        ]
+    return out
+
+
+def _signal_evidence(s: Signal) -> Evidence:
+    return Evidence(
+        id=s.meko_memory_id or f"sig_{s.scored.event_id}",
+        kind="signal",
+        text=s.memory_text(),
+        score=s.scored.score.final,
+    )
 
 
 def fallback_decision() -> CaseDecision:
@@ -47,75 +208,396 @@ def fallback_decision() -> CaseDecision:
     return CaseDecision(
         action="STEP_UP",
         confidence=0.0,
-        why_plain="The automated analyst could not produce a valid decision, so the account is "
-        "asked to verify itself as a precaution.",
+        why_plain="Stepped up: the automated analyst could not produce a valid decision, so the "
+        "account is asked to verify itself as a precaution.",
         evidence_ids=[],
         steps_considered=["llm_error: decision JSON failed validation twice"],
         what_would_change_my_mind="A valid analyst decision on retry.",
     )
 
 
-def parse_decision(raw: str | None) -> CaseDecision | None:
+def parse_decision(raw: str | dict[str, Any] | None) -> CaseDecision | None:
     if raw is None:
         return None
     try:
+        if isinstance(raw, dict):
+            return CaseDecision.model_validate(raw)
         return CaseDecision.model_validate_json(raw)
     except ValidationError:
         return None
 
 
+def render_case_file(state: CaseState, rec: DecisionRecord) -> dict[str, Any]:
+    """Case file for non-ALLOW decisions: JSON + rendered markdown (§6 artifact_put)."""
+    case, d = state["case"], rec.decision
+    items = [
+        *state.get("signals", []),
+        *state.get("pattern_matches", []),
+        *state.get("playbook_excerpts", []),
+    ]
+    cited = [x for x in items if x.id in d.evidence_ids]
+    md = "\n".join(
+        [
+            f"# Case {case.case_id}: {d.action}",
+            "",
+            f"- Account: {case.user_id}",
+            f"- Opened: {case.opened_at.isoformat()} (risk {case.risk_at_open:.2f})",
+            f"- Decision: **{d.action}** at {d.confidence:.0%} confidence"
+            + (" (llm_error fallback)" if rec.llm_error else ""),
+            f"- Mode: {state.get('mode', 'meko')}",
+            "",
+            "## Why",
+            d.why_plain,
+            "",
+            "## Evidence",
+            *[f"- `{x.id}` ({x.kind}): {x.text.splitlines()[0]}" for x in cited],
+            *([] if cited else ["- (none cited)"]),
+            "",
+            "## Steps considered",
+            *[f"- {s}" for s in d.steps_considered],
+            "",
+            "## What would change my mind",
+            d.what_would_change_my_mind,
+        ]
+    )
+    return {
+        "case": case.model_dump(mode="json"),
+        "decision": rec.model_dump(mode="json"),
+        "mode": state.get("mode", "meko"),
+        "evidence": [x.model_dump(mode="json") for x in cited],
+        "prompt_hash": state.get("prompt_hash"),
+        "truncated": state.get("truncated", False),
+        "markdown": md,
+    }
+
+
+# ---- runtime registry (resume + hooks) -------------------------------------------------------------
+@dataclass
+class _CaseCtx:
+    case: Case
+    mode: Mode
+    cfg: AgentsConfig
+    meko: MekoClient | None
+    llm: LLMClient | None
+    store: ProfileStore | None
+    run_id: str
+    prior_signals: Sequence[Signal] = ()
+    db: Callable[[], Any] | None = None
+    kill_after: Step | None = None
+    conversation_id: str | None = None
+    loop: asyncio.AbstractEventLoop | None = None
+    t0: float = field(default_factory=time.perf_counter)
+    record: DecisionRecord | None = None
+
+
+_CASES: dict[str, _CaseCtx] = {}
+_chaos: list[Step] = []
+_default_meko: list[MekoClient] = []
+if (_env_kill := os.getenv("CASE_ANALYST_KILL_AFTER")) in STEPS:
+    _chaos.append(_env_kill)
+
+
+def arm_chaos(step: Step | None) -> None:
+    """Chaos switch: kill the NEXT case right after `step` completes (one-shot). None disarms."""
+    _chaos.clear()
+    if step is not None:
+        _chaos.append(step)
+
+
+def default_meko() -> MekoClient | None:
+    """Librarian-identity client for the API hooks: the one the analyst last used, else from env."""
+    if _default_meko:
+        return _default_meko[-1]
+    if os.getenv("MEKO_URL") or os.getenv("MEKO_LIBRARIAN_API_KEY"):
+        return MekoClient.from_env("librarian")
+    return None
+
+
+def case_conversation_id(case_id: str) -> str | None:
+    ctx = _CASES.get(case_id)
+    return ctx.conversation_id if ctx else None
+
+
+def run_sync[T](coro: Coroutine[Any, Any, T], loop: asyncio.AbstractEventLoop | None = None) -> T:
+    """Run an agent coroutine from a sync hook: on the run's own loop when it is alive in another
+    thread (clients bound to it stay valid), else on a fresh loop."""
+    if loop is not None and loop.is_running():
+        try:
+            current = asyncio.get_running_loop()
+        except RuntimeError:
+            current = None
+        if current is not loop:
+            return asyncio.run_coroutine_threadsafe(coro, loop).result(timeout=300)
+    return asyncio.run(coro)
+
+
+# ---- the graph -------------------------------------------------------------------------------------
 def build_case_analyst(
     cfg: AgentsConfig,
     *,
-    meko: MekoPort | None = None,
-    llm: LLMPort | None = None,
+    meko: MekoPort | MekoClient | None = None,
+    llm: LLMPort | LLMClient | None = None,
     store: ProfileStore | None = None,
+    ctx: _CaseCtx | None = None,
 ) -> CompiledStateGraph[Any, Any, Any, Any]:
-    """Compile the Case Analyst graph. Deps are optional until Phase 2 nodes use them."""
+    """Compile the Case Analyst graph. With no deps it is the Phase-1 stub (decide validates llm_raw)."""
+    m = cast(MekoClient | None, ctx.meko if ctx else meko)
+    lm = cast(LLMClient | None, ctx.llm if ctx else llm)
+    st = ctx.store if ctx else store
+    ca = cfg.case_analyst
+
+    async def turn(step: Step, state: CaseState, out: dict[str, Any], content: str, reasoning: str) -> None:
+        conv = state.get("conversation_id")
+        if m is None or conv is None:
+            return
+        done = [*state.get("completed_steps", []), *out.get("completed_steps", [])]
+        nxt = [s for s in STEPS if s not in done]
+        patch = {k: _dump(v) for k, v in out.items() if k != "completed_steps"}
+        try:
+            await m.conversation_add_message(
+                conv,
+                "assistant",
+                content,
+                reasoning=reasoning,
+                plan="Plan: " + " -> ".join(STEPS) + ". Next: " + (" -> ".join(nxt) or "done"),
+                metadata={"step": step, "completed_steps": done, "patch": patch},
+            )
+        except MekoError as exc:
+            log.warning("case %s: conversation turn %s not written: %s", state["case"].case_id, step, exc)
+
+    def chaos(step: Step) -> None:
+        if ctx is not None and ctx.kill_after == step:
+            ctx.kill_after = None
+            raise ChaosKill(f"chaos switch: killed case {ctx.case.case_id} after {step}")
 
     async def gather(state: CaseState) -> dict[str, Any]:
-        """STUB: store.get_user_profile + store.recent_events(user, gather_hours)."""
-        return {"profile": None, "events": [], "completed_steps": ["gather"]}
+        if "gather" in state.get("completed_steps", []):
+            return {}
+        case, mode = state["case"], state.get("mode", "meko")
+        hours = ca.gather_hours if mode == "meko" else BASELINE_HISTORY_HOURS
+        profile = st.get_user_profile(case.user_id) if st else None
+        events = list(st.recent_events(case.user_id, hours, until=case.opened_at)) if st else []
+        out = {"profile": profile, "events": events, "completed_steps": ["gather"]}
+        await turn(
+            "gather",
+            state,
+            out,
+            f"Gathered profile ({'found' if profile else 'missing'}) and {len(events)} events "
+            f"for {case.user_id} ({f'last {hours} h' if mode == 'meko' else 'full history'}).",
+            "Start from what the account normally looks like and what it did recently.",
+        )
+        chaos("gather")
+        return out
 
     async def retrieve(state: CaseState) -> dict[str, Any]:
-        """STUB: context_search si-signals, then si-patterns + si-playbooks (top-3-feature query)."""
-        return {
-            "signals": [],
-            "pattern_matches": [],
-            "playbook_excerpts": [],
+        if "retrieve" in state.get("completed_steps", []):
+            return {}
+        case, mode = state["case"], state.get("mode", "meko")
+        events = state.get("events", [])
+        signals: list[Evidence] = []
+        patterns: list[Evidence] = []
+        playbooks: list[Evidence] = []
+        searches, error = 0, False
+        if mode == "baseline":
+            mine = [s for s in (ctx.prior_signals if ctx else ()) if s.scored.user_id == case.user_id]
+            signals = [_signal_evidence(s) for s in sorted(mine, key=lambda s: s.scored.ts)]
+            playbooks = kb_sections()
+            how = "baseline: raw history, every prior signal and the full playbook text (no Meko search)"
+        elif m is not None:
+            try:
+                res = await m.context_search(
+                    f"signals for {case.user_id} last {ca.gather_hours}h",
+                    [datapack("signals")],
+                    limit=SIGNAL_LIMIT,
+                )
+                searches += 1
+                signals = [
+                    Evidence(id=h.id, kind="signal", text=h.text, score=_risk(h.text))
+                    for h in res.hits
+                    if f"user={case.user_id}" in h.text
+                ]
+                if not signals and ctx and ctx.prior_signals:
+                    signals = [
+                        _signal_evidence(s) for s in ctx.prior_signals if s.scored.user_id == case.user_id
+                    ]
+                query = pattern_query(signals, events, ca.query_top_features)
+                res2 = await m.context_search(
+                    query, [datapack("patterns"), datapack("playbooks")], limit=PATTERN_PLAYBOOK_LIMIT
+                )
+                searches += 1
+                for h in res2.hits:
+                    if h.datapack == datapack("patterns") and h.source == "memory":
+                        fp = _FP_ID.search(h.text)
+                        promoted = bool(h.metadata.get("promoted") or h.metadata.get("status") == "promoted")
+                        patterns.append(
+                            Evidence(
+                                id=fp.group(1) if fp else h.id,
+                                kind="fingerprint",
+                                text=h.text,
+                                score=h.score,
+                                band=band(h.score),
+                                promoted=promoted,
+                            )
+                        )
+                    elif h.datapack == datapack("playbooks") and len(playbooks) < ca.playbook_excerpts:
+                        playbooks.append(Evidence(id=h.id, kind="playbook", text=h.text, score=h.score))
+            except MekoError as exc:
+                log.warning("case %s: retrieval failed: %s", case.case_id, exc)
+                error = True
+            how = f"{searches} context_search call(s) (si-signals; si-patterns + si-playbooks)"
+        else:
+            how = "no Meko client: no retrieval"
+        out = {
+            "signals": signals,
+            "pattern_matches": patterns,
+            "playbook_excerpts": playbooks,
+            "meko_searches": searches,
+            "retrieval_error": error,
             "completed_steps": ["retrieve"],
         }
+        best = max((p.score or 0.0 for p in patterns), default=0.0)
+        await turn(
+            "retrieve",
+            state,
+            out,
+            f"Retrieved {len(signals)} signals, {len(patterns)} fingerprint matches (best {best:.2f}, "
+            f"band {band(best)}), {len(playbooks)} playbook passages via {how}.",
+            "Look for a known attacker fingerprint and the playbook rule that fits these signals.",
+        )
+        chaos("retrieve")
+        return out
 
     async def decide(state: CaseState) -> dict[str, Any]:
-        """STUB: one llm.complete(purpose="case_analyst", json_mode=True); validate strictly."""
-        return {
-            "decision": parse_decision(state.get("llm_raw")),
-            "attempts": state.get("attempts", 0) + 1,
-            "completed_steps": ["decide"],
-        }
+        if state.get("decision") is not None:
+            return {}  # restored from the trace: never call the LLM twice for one decision
+        attempts = state.get("attempts", 0) + 1
+        out: dict[str, Any] = {"attempts": attempts, "completed_steps": ["decide"]}
+        if lm is None:  # Phase-1 stub path: validate whatever text was handed in
+            out["decision"] = parse_decision(state.get("llm_raw"))
+        else:
+            case, mode = state["case"], state.get("mode", "meko")
+            events = state.get("events", [])
+            trigger = next((e for e in events if e.event_id == case.trigger_event_id), None)
+            notes = ["retrieval failed: context is incomplete"] if state.get("retrieval_error") else []
+            msgs, truncated = build_messages(
+                case_id=case.case_id,
+                user_id=case.user_id,
+                profile=state.get("profile"),
+                trigger=trigger,
+                events=events,
+                signals=state.get("signals", []),
+                patterns=state.get("pattern_matches", []),
+                playbooks=state.get("playbook_excerpts", []),
+                mode=mode,
+                budget=MEKO_PROMPT_BUDGET if mode == "meko" else BASELINE_WINDOW_TOKENS,
+                notes=notes,
+            )
+            out["truncated"] = truncated
+            out["prompt_hash"] = hashlib.sha256(json.dumps(msgs, sort_keys=True).encode()).hexdigest()
+            try:
+                res = await lm.complete(
+                    msgs,
+                    purpose="case_analyst",
+                    json_mode=True,
+                    schema=CaseDecision,
+                    run_id=state["run_id"],
+                )
+            except LLMError as exc:
+                # LLMOutputError already includes the router's one repair retry; any LLM failure ends
+                # the attempts here so `fallback` forces STEP_UP.
+                log.warning("case %s: LLM failed (%s): %s", case.case_id, type(exc).__name__, exc)
+                out.update(decision=None, attempts=ca.json_retries + 1, llm_raw=None)
+                if isinstance(exc, LLMOutputError):
+                    out["llm_raw"] = str(exc)[:2000]
+            else:
+                out.update(
+                    llm_raw=res.text,
+                    decision=parse_decision(res.parsed if res.parsed is not None else res.text),
+                    llm_model=res.model,
+                    tokens_in=state.get("tokens_in", 0) + res.prompt_tokens,
+                    tokens_out=state.get("tokens_out", 0) + res.completion_tokens,
+                    llm_latency_ms=state.get("llm_latency_ms", 0) + res.latency_ms,
+                )
+        d = out.get("decision")
+        await turn(
+            "decide",
+            state,
+            out,
+            f"Decision: {d.action} ({d.confidence:.2f}). {d.why_plain}"
+            if d
+            else f"Attempt {attempts}: no valid decision JSON.",
+            "; ".join(d.steps_considered) if d else "Output failed the strict JSON contract.",
+        )
+        chaos("decide")
+        return out
 
     def route(state: CaseState) -> Literal["record", "decide", "fallback"]:
         if state.get("decision") is not None:
             return "record"
-        if state.get("attempts", 0) <= cfg.case_analyst.json_retries:
+        if state.get("attempts", 0) <= ca.json_retries:
             return "decide"
         return "fallback"
 
     async def fallback(state: CaseState) -> dict[str, Any]:
-        return {"decision": fallback_decision(), "llm_error": True, "completed_steps": ["fallback"]}
+        out = {"decision": fallback_decision(), "llm_error": True, "completed_steps": ["fallback"]}
+        await turn(
+            "fallback",
+            state,
+            out,
+            "Fallback: STEP_UP with llm_error (never ALLOW on failure).",
+            "No valid decision after the retry; the policy default is STEP_UP.",
+        )
+        chaos("fallback")
+        return out
 
     async def record(state: CaseState) -> dict[str, Any]:
-        """STUB: conversation turn (reasoning + plan), artifact_put for non-ALLOW, decisions row."""
         case, decision = state["case"], state.get("decision")
         assert decision is not None  # route/fallback guarantee a decision before record
+        conv = state.get("conversation_id")
         rec = DecisionRecord(
             case_id=case.case_id,
             run_id=state["run_id"],
             decision=decision,
             llm_error=state.get("llm_error", False),
-            decided_at=case.opened_at,  # simulated time; Phase 2: time of the last gathered event
+            decided_at=case.opened_at,  # simulated time: the case opens on the triggering event
+            meko_conversation_id=conv,
+            tokens_in=state.get("tokens_in", 0),
+            tokens_out=state.get("tokens_out", 0),
+            latency_ms=int((time.perf_counter() - ctx.t0) * 1000) if ctx else state.get("llm_latency_ms", 0),
         )
-        return {"record": rec, "completed_steps": ["record"]}
+        if m is not None:
+            try:
+                if conv is not None and state.get("llm_model"):
+                    await m.track_token_usage(
+                        state["llm_model"] or "",
+                        rec.tokens_in,
+                        rec.tokens_out,
+                        conversation_id=conv,
+                        metadata={"case_id": case.case_id, "run_id": rec.run_id, "agent": "case_analyst"},
+                    )
+                if decision.action != "ALLOW":
+                    ref = await m.artifact_put(
+                        datapack("ops"),
+                        f"case-{case.case_id}.json",
+                        json.dumps(render_case_file(state, rec)),
+                        metadata={"case_id": case.case_id, "run_id": rec.run_id, "action": decision.action},
+                    )
+                    rec = rec.model_copy(update={"meko_artifact_hash": ref.hash})
+            except MekoError as exc:
+                log.warning("case %s: Meko record step failed: %s", case.case_id, exc)
+        if ctx is not None and ctx.db is not None:
+            _write_decision_row(ctx.db, rec)
+        out = {"record": rec, "completed_steps": ["record"]}
+        await turn(
+            "record",
+            state,
+            out,
+            f"Recorded {decision.action}"
+            + (f"; case file {rec.meko_artifact_hash[:12]}" if rec.meko_artifact_hash else "")
+            + ".",
+            "Persist the decision, token usage and (for non-ALLOW) the case file.",
+        )
+        return out
 
     g = StateGraph(CaseState)
     g.add_node("gather", gather)
@@ -130,3 +612,124 @@ def build_case_analyst(
     g.add_edge("fallback", "record")
     g.add_edge("record", END)
     return g.compile()
+
+
+def _write_decision_row(db: Callable[[], Any], rec: DecisionRecord) -> None:
+    """§5 decisions row (+ cases.status=decided). `db` is a sessionmaker; failures are logged only."""
+    try:
+        from api.db import Case as CaseRow
+        from api.db import Decision
+
+        with db() as s:
+            s.merge(
+                Decision(
+                    decision_id=f"d_{rec.case_id}",
+                    case_id=rec.case_id,
+                    run_id=rec.run_id,
+                    action=rec.decision.action,
+                    confidence=rec.decision.confidence,
+                    decided_at=rec.decided_at,
+                    meko_conversation_id=rec.meko_conversation_id,
+                    meko_artifact_hash=rec.meko_artifact_hash,
+                    tokens_in=rec.tokens_in,
+                    tokens_out=rec.tokens_out,
+                    latency_ms=rec.latency_ms,
+                )
+            )
+            if (row := s.get(CaseRow, rec.case_id)) is not None and row.status == "open":
+                row.status = "decided"
+            s.commit()
+    except Exception as exc:  # noqa: BLE001 - a DB hiccup must not lose the decision
+        log.warning("decisions row for %s not written: %s", rec.case_id, exc)
+
+
+async def _run(ctx: _CaseCtx, state: CaseState) -> DecisionRecord:
+    out = await build_case_analyst(ctx.cfg, ctx=ctx).ainvoke(state)
+    rec: DecisionRecord = out["record"]
+    ctx.record = rec
+    return rec
+
+
+async def decide_case(
+    case: Case,
+    *,
+    mode: Mode,
+    cfg: AgentsConfig,
+    meko: MekoClient | None,
+    llm: LLMClient,
+    store: ProfileStore | None,
+    run_id: str,
+    prior_signals: Sequence[Signal] = (),
+    db: Callable[[], Any] | None = None,
+    kill_after: Step | None = None,
+) -> DecisionRecord:
+    """Decide one case (§7.5). `meko` is the LIBRARIAN identity client (None: no Meko, e.g. a pure
+    baseline run). `prior_signals`: the account's signals this run (baseline prompt; Meko-mode
+    fallback if si-signals returns nothing). `db`: sessionmaker for the decisions row.
+    `kill_after` (or a one-shot `arm_chaos`) raises ChaosKill after that step; `resume_case` finishes."""
+    if kill_after is None and _chaos:
+        kill_after = _chaos.pop()
+    try:
+        loop: asyncio.AbstractEventLoop | None = asyncio.get_running_loop()
+    except RuntimeError:
+        loop = None
+    ctx = _CaseCtx(case, mode, cfg, meko, llm, store, run_id, prior_signals, db, kill_after, loop=loop)
+    _CASES[case.case_id] = ctx
+    if meko is not None:
+        if not _default_meko or _default_meko[-1] is not meko:
+            _default_meko[:] = [meko]
+        try:
+            conv = await meko.conversation_create(
+                datapack("ops"),
+                f"Case {case.case_id}",
+                metadata={
+                    "case_id": case.case_id,
+                    "run_id": run_id,
+                    "user_id": case.user_id,
+                    "mode": mode,
+                    "agent": "case_analyst",
+                    "case": case.model_dump(mode="json"),
+                },
+            )
+            ctx.conversation_id = conv.conversation_id
+        except MekoError as exc:
+            log.warning("case %s: conversation_create failed: %s", case.case_id, exc)
+    return await _run(
+        ctx, {"case": case, "run_id": run_id, "mode": mode, "conversation_id": ctx.conversation_id}
+    )
+
+
+async def aresume_case(case_id: str) -> dict[str, Any] | None:
+    """Finish a killed case from its Meko trace: restore completed steps, skip them, never repeat a
+    completed LLM call. None if the case is unknown to this process."""
+    ctx = _CASES.get(case_id)
+    if ctx is None:
+        return None
+    if ctx.record is not None:
+        return {
+            "case_id": case_id,
+            "resumed": False,
+            "skipped_steps": [],
+            "record": ctx.record.model_dump(mode="json"),
+        }
+    ctx.kill_after = None
+    state: CaseState = {"case": ctx.case, "run_id": ctx.run_id, "mode": ctx.mode, "conversation_id": None}
+    if ctx.meko is not None and ctx.conversation_id is not None:
+        state = restore_state(await ctx.meko.conversation_get(ctx.conversation_id))
+        state["case"], state["run_id"], state["mode"] = ctx.case, ctx.run_id, ctx.mode
+    skipped = list(state.get("completed_steps", []))
+    rec = await _run(ctx, state)
+    return {
+        "case_id": case_id,
+        "resumed": True,
+        "skipped_steps": skipped,
+        "record": rec.model_dump(mode="json"),
+    }
+
+
+def resume_case(case_id: str) -> dict[str, Any] | None:
+    """Sync form for `api.hooks.resume_case(case_id)`."""
+    ctx = _CASES.get(case_id)
+    if ctx is None:
+        return None
+    return run_sync(aresume_case(case_id), ctx.loop)

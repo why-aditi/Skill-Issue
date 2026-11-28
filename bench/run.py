@@ -1,0 +1,387 @@
+"""Benchmark runner (spec §11, Build Phases Phase 5): N seeds x one condition, scored, resumable.
+
+    uv run python -m bench.run --mode meko --seeds 1..10
+    uv run python -m bench.run --mode baseline --seeds 1..10 --max-runs 4     # spread over days
+    uv run python -m bench.run --mode meko --ablation no-promotion --seeds 1,2,3
+    uv run python -m bench.run --aggregate-only                               # rewrite CSVs only
+
+Per seed: rebuild data/out for that seed (data.synthesize.build) and reload Postgres (data.load —
+NOTE it truncates events CASCADE, so earlier runs' cases/decisions/scores are wiped; their `metrics`
+rows and the per-run files here survive), clear the LLM cache, replay in-process through
+bench.run_e2e.run_e2e (instant speed), score with bench.score, then write
+bench/results/runs/<condition>_seed<NN>.json (+ .decisions.jsonl for bench/judge.py).
+
+Validity (§11 "Groq 70B only"): the router is built with allow_fallback=False and wrapped in
+GuardedLLM. A run is INVALID if any LLM answer came from anything other than
+the default tier's first-choice Groq model or fell back, if any llm_calls row of the run did, or if a
+call could not be answered (LLMUnavailableError / quota) so the Case Analyst used its STEP_UP fallback.
+Invalid runs are kept on disk (valid=false), excluded from the aggregates, and rerun next time; a
+quota failure also stops the loop so the rest of the seeds wait for tomorrow's limits.
+
+Cache: §11 says "cache cleared between conditions so token counts are real"; this clears it before
+EVERY run (stricter) and uses its own directory llm/.cache/bench so the demo cache is never touched.
+
+Aggregates (valid runs only), same shapes as bench/export.py:
+  summary.csv, lead_time_by_day.csv, runs.csv   (baseline vs meko)
+  summary_no_promotion.csv                      (baseline vs the ablation; its meko_* columns are
+                                                 the meko_no_promotion condition)
+Extra metric on top of bench/score.py: decision_agreement (see `decision_agreement`).
+"""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+import csv
+import json
+import re
+import sys
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass, field
+from datetime import datetime
+from pathlib import Path
+from typing import Any
+
+from bench.export import MODES, RESULTS, RunMetric, aggregate
+from bench.run_e2e import Pipeline, run_e2e
+from bench.score import ESCALATE, Dec
+from data.schema import Event
+from llm import TIERS, CacheMissError, LLMError, LLMResult, LLMUnavailableError
+from llm.router import DEFAULT_CACHE_DIR, LLMRouter
+
+ROOT = Path(__file__).resolve().parent.parent
+DATA_OUT = ROOT / "data" / "out"
+BENCH_CACHE_DIR = DEFAULT_CACHE_DIR / "bench"
+GROQ_70B: tuple[str, str] = TIERS["default"][0]  # the default tier's first choice (Groq)
+ABLATION = "meko_no_promotion"
+CONDITIONS: dict[str, str] = {"meko": "meko", "baseline": "baseline", ABLATION: "meko"}  # -> pipeline mode
+NEVER = 10**9  # promotion thresholds no draft can reach (ablation)
+
+
+# ---- seeds ------------------------------------------------------------------
+def parse_seeds(spec: str) -> list[int]:
+    """'1..10', '1,2,5', '1..3,7' -> sorted unique ints."""
+    out: set[int] = set()
+    for part in filter(None, (p.strip() for p in spec.split(","))):
+        if m := re.fullmatch(r"(\d+)\.\.(\d+)", part):
+            lo, hi = int(m[1]), int(m[2])
+            if lo > hi:
+                raise ValueError(f"bad seed range {part!r}")
+            out.update(range(lo, hi + 1))
+        elif part.isdigit():
+            out.add(int(part))
+        else:
+            raise ValueError(f"bad seed spec {part!r} (use 1..10 or 1,2,3)")
+    return sorted(out)
+
+
+# ---- LLM guard ----------------------------------------------------------------
+@dataclass
+class GuardedLLM:
+    """Delegates to an LLMRouter-like `inner`; records what validity and demo mode need.
+
+    `expect` = the only (provider, model) allowed (None: anything). Case Analyst answers (parsed JSON
+    with `why_plain`) are kept with their prompt for the explanation judge."""
+
+    inner: Any
+    expect: tuple[str, str] | None = GROQ_70B
+    live_calls: int = 0
+    cache_hits: int = 0
+    violations: list[str] = field(default_factory=list)  # wrong provider/model or fell back
+    unavailable: list[str] = field(default_factory=list)  # no answer (quota, outage, cache miss)
+    other_errors: list[str] = field(default_factory=list)  # e.g. LLMOutputError (still Groq 70B)
+    decisions: list[dict[str, Any]] = field(default_factory=list)
+
+    async def complete(self, messages: list[dict[str, str]], **kw: Any) -> LLMResult:
+        purpose = kw.get("purpose", "?")
+        try:
+            r: LLMResult = await self.inner.complete(messages, **kw)
+        except (LLMUnavailableError, CacheMissError) as e:
+            self.unavailable.append(f"{purpose}: {type(e).__name__}: {e}")
+            raise
+        except LLMError as e:
+            self.other_errors.append(f"{purpose}: {type(e).__name__}: {e}")
+            raise
+        if r.cached:
+            self.cache_hits += 1
+        else:
+            self.live_calls += 1
+        if r.fell_back or (self.expect is not None and (r.provider, r.model) != self.expect):
+            self.violations.append(f"{purpose}: answered by {r.provider}/{r.model} (fell_back={r.fell_back})")
+        if r.parsed and "why_plain" in r.parsed:
+            self.decisions.append(
+                {
+                    "purpose": purpose,
+                    "run_id": kw.get("run_id"),
+                    "conversation_id": kw.get("conversation_id"),
+                    "messages": messages,
+                    "decision": r.parsed,
+                }
+            )
+        return r
+
+    @property
+    def invalid_reasons(self) -> list[str]:
+        return self.violations + self.unavailable
+
+
+# ---- pipeline wiring --------------------------------------------------------
+def condition_config(condition: str, cfg: Any = None) -> Any:
+    """AgentsConfig for a condition; the no-promotion ablation sets thresholds no draft reaches
+    (relies on the Librarian gating memory_promote on librarian.can_promote)."""
+    from agents.config import get_config
+
+    cfg = cfg or get_config()
+    if condition != ABLATION:
+        return cfg
+    lib = cfg.librarian.model_copy(
+        update={"promote_min_cases": NEVER, "promote_min_cases_with_attack_ip": NEVER}
+    )
+    return cfg.model_copy(update={"librarian": lib})
+
+
+def agents_pipeline() -> Callable[..., Any]:
+    """agents.pipeline.build_pipeline_from_env, imported lazily (tests replace this seam). It wires the
+    Postgres store/rows and Librarian repo so run_e2e has rows to score, and keeps our injected LLM."""
+    from agents.pipeline import build_pipeline_from_env
+
+    return build_pipeline_from_env
+
+
+def make_pipeline(condition: str, llm: Any, *, cfg: Any = None, meko: Any = None) -> Pipeline:
+    """`Pipeline` for run_e2e that injects our guarded LLM, the condition's config and (Meko
+    conditions only) a field-identity MekoClient tagged with the run_id. Baseline gets meko=None
+    (§11: no Meko instance)."""
+    mode = CONDITIONS[condition]
+    cfg = condition_config(condition, cfg)
+
+    def factory(run_id: str, _run_mode: str, bus: Any) -> Any:
+        client = meko
+        if mode == "meko" and client is None:
+            from meko.client import MekoClient
+
+            client = MekoClient.from_env("field")
+        if client is not None and hasattr(client, "run_id"):
+            client.run_id = run_id
+        return agents_pipeline()(run_id, mode, bus, cfg=cfg, meko=client, llm=llm, benchmark=True)
+
+    return factory
+
+
+# ---- data + DB --------------------------------------------------------------
+def prepare_data(seed: int, out_dir: Path = DATA_OUT) -> dict[str, int]:
+    """Rebuild events for `seed` (needs data/out/{profiles,replay_logins}.jsonl from data.sample_rba)
+    and reload Postgres."""
+    from data import load, synthesize
+
+    if not (out_dir / "profiles.jsonl").exists():
+        raise SystemExit(f"{out_dir}/profiles.jsonl missing: run `uv run python -m data.sample_rba` first")
+    synthesize.build(out_dir, seed)
+    return load.load(out_dir)
+
+
+def decision_agreement(events: list[Event], decisions: list[Dec]) -> float:
+    """Share of decisions that agree with ground truth: escalate (STEP_UP/BLOCK) iff the account had
+    an attack event at or before the decision time. 0.0 for no decisions."""
+    attacks: dict[str, datetime] = {}
+    for e in events:
+        if e.truth.is_attack and (e.user_id not in attacks or e.ts < attacks[e.user_id]):
+            attacks[e.user_id] = e.ts
+    if not decisions:
+        return 0.0
+    ok = sum(
+        (d.action in ESCALATE) == (d.user_id in attacks and attacks[d.user_id] <= d.decided_at)
+        for d in decisions
+    )
+    return ok / len(decisions)
+
+
+def finalize_db(
+    run_id: str, reasons: list[str], expect: tuple[str, str] = GROQ_70B
+) -> tuple[list[str], float]:
+    """Check the run's llm_calls rows, add the decision_agreement metric, stamp validity on runs.config.
+    Returns (all invalid reasons, decision_agreement)."""
+    from sqlalchemy import func, select
+
+    from api.db import LlmCall, Metric, Run, SessionLocal
+    from bench.run_e2e import _load
+    from sim.replayer import load_events
+
+    decs, _ = _load(run_id)
+    agreement = decision_agreement(load_events(), decs)
+    with SessionLocal() as s:
+        bad = s.execute(
+            select(LlmCall.provider, LlmCall.model, func.count())
+            .where(LlmCall.run_id == run_id)
+            .where((LlmCall.provider != expect[0]) | (LlmCall.model != expect[1]))
+            .group_by(LlmCall.provider, LlmCall.model)
+        ).all()
+        reasons = reasons + [f"llm_calls: {n} row(s) from {p}/{m}" for p, m, n in bad]
+        s.add(Metric(run_id=run_id, name="decision_agreement", value=agreement, day=None))
+        run = s.get_one(Run, run_id)
+        run.config = {**(run.config or {}), "bench": True, "valid": not reasons, "invalid_reasons": reasons}
+        s.commit()
+    return reasons, agreement
+
+
+# ---- one run ----------------------------------------------------------------
+def run_path(results_dir: Path, condition: str, seed: int) -> Path:
+    return results_dir / "runs" / f"{condition}_seed{seed:02d}.json"
+
+
+def load_record(path: Path) -> dict[str, Any] | None:
+    try:
+        rec: dict[str, Any] = json.loads(path.read_text())
+        return rec
+    except (OSError, ValueError):
+        return None
+
+
+def is_done(results_dir: Path, condition: str, seed: int) -> bool:
+    rec = load_record(run_path(results_dir, condition, seed))
+    return bool(rec and rec.get("valid"))
+
+
+async def run_seed(condition: str, seed: int, router: Any, results_dir: Path = RESULTS) -> dict[str, Any]:
+    """One full scored run for (condition, seed); writes and returns its record."""
+    await asyncio.to_thread(prepare_data, seed)
+    router.clear_cache()
+    guard = GuardedLLM(router)
+    r = await run_e2e(condition, make_pipeline(condition, guard), seed)
+    reasons, agreement = await asyncio.to_thread(finalize_db, r.run_id, guard.invalid_reasons)
+    rec: dict[str, Any] = {
+        "run_id": r.run_id,
+        "condition": condition,
+        "seed": seed,
+        "valid": not reasons,
+        "invalid_reasons": reasons,
+        "quota_exhausted": bool(guard.unavailable),
+        "llm_live_calls": guard.live_calls,
+        "llm_cache_hits": guard.cache_hits,
+        "llm_other_errors": guard.other_errors,
+        "caught": r.caught,
+        "total_campaigns": r.total_campaigns,
+        "returning_earlier": r.returning_earlier,
+        "benign_blocked": r.benign_blocked,
+        "benign_escalated": r.benign_escalated,
+        "metrics": [*map(list, r.metrics), ["decision_agreement", agreement, None]],
+    }
+    path = run_path(results_dir, condition, seed)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(rec, indent=1, default=str))
+    with path.with_suffix(".decisions.jsonl").open("w") as f:
+        for d in guard.decisions:
+            f.write(json.dumps({"condition": condition, "seed": seed, **d, "run_id": r.run_id}) + "\n")
+    return rec
+
+
+Runner = Callable[[str, int, Any, Path], Awaitable[dict[str, Any]]]
+
+
+async def run_condition(
+    condition: str,
+    seeds: list[int],
+    router: Any,
+    *,
+    max_runs: int | None = None,
+    results_dir: Path = RESULTS,
+    runner: Runner = run_seed,
+) -> list[dict[str, Any]]:
+    """Run every seed not already completed (valid record on disk), at most `max_runs` of them.
+    Stops early when a run hit the provider quota."""
+    done: list[dict[str, Any]] = []
+    for seed in seeds:
+        if is_done(results_dir, condition, seed):
+            print(f"skip {condition} seed {seed}: already complete")
+            continue
+        if max_runs is not None and len(done) >= max_runs:
+            print(f"--max-runs {max_runs} reached; rerun the same command to continue")
+            break
+        rec = await runner(condition, seed, router, results_dir)
+        done.append(rec)
+        status = "valid" if rec["valid"] else "INVALID: " + "; ".join(rec["invalid_reasons"])[:300]
+        print(f"{condition} seed {seed} run {rec['run_id']}: {status}")
+        if rec.get("quota_exhausted"):
+            print("LLM unavailable (quota?): stopping; rerun later to resume")
+            break
+    return done
+
+
+# ---- aggregates -------------------------------------------------------------
+def _write(path: Path, rows: list[dict[str, object]], fields: list[str]) -> None:
+    with path.open("w", newline="") as f:
+        w = csv.DictWriter(f, fieldnames=fields)
+        w.writeheader()
+        w.writerows(rows)
+
+
+def valid_rows(results_dir: Path) -> dict[str, list[RunMetric]]:
+    """Condition -> RunMetric rows of its valid runs."""
+    out: dict[str, list[RunMetric]] = {c: [] for c in CONDITIONS}
+    for path in sorted((results_dir / "runs").glob("*_seed*.json")):
+        rec = load_record(path)
+        if not rec or not rec.get("valid") or rec.get("condition") not in out:
+            continue
+        for name, value, day in rec["metrics"]:
+            out[rec["condition"]].append(
+                (rec["run_id"], rec["condition"], rec["seed"], name, day, float(value))
+            )
+    return out
+
+
+def write_aggregates(results_dir: Path = RESULTS) -> dict[str, int]:
+    """summary.csv / lead_time_by_day.csv / runs.csv from valid runs (bench/export.py shapes), plus
+    summary_no_promotion.csv when ablation runs exist. Returns valid run counts per condition."""
+    rows = valid_rows(results_dir)
+    results_dir.mkdir(parents=True, exist_ok=True)
+    fields = ["metric"] + [f"{m}_{k}" for m in MODES for k in ("mean", "std")] + [f"n_{m}" for m in MODES]
+    main_rows = rows["baseline"] + rows["meko"]
+    summary, by_day = aggregate(main_rows)
+    _write(results_dir / "summary.csv", summary, fields)
+    _write(results_dir / "lead_time_by_day.csv", by_day, ["day", *MODES])
+    keys = ["run_id", "mode", "seed", "name", "day", "value"]
+    _write(results_dir / "runs.csv", [dict(zip(keys, r, strict=True)) for r in main_rows], keys)
+    if rows[ABLATION]:
+        relabeled = [(r, "meko", s, n, d, v) for r, _, s, n, d, v in rows[ABLATION]]
+        abl_summary, _ = aggregate(rows["baseline"] + relabeled)
+        _write(results_dir / "summary_no_promotion.csv", abl_summary, fields)
+    return {c: len({r[0] for r in v}) for c, v in rows.items()}
+
+
+# ---- CLI --------------------------------------------------------------------
+def main(argv: list[str] | None = None) -> None:
+    ap = argparse.ArgumentParser(description="§11 benchmark: N seeds of one condition, resumable.")
+    ap.add_argument("--mode", choices=["meko", "baseline"], default="meko")
+    ap.add_argument("--ablation", choices=["no-promotion"], help="Meko retrieval without promotion")
+    ap.add_argument("--seeds", default="1..10", help="1..10 or 1,2,3")
+    ap.add_argument("--max-runs", type=int, help="run at most N new seeds (daily Groq quota)")
+    ap.add_argument("--results-dir", type=Path, default=RESULTS)
+    ap.add_argument("--aggregate-only", action="store_true")
+    args = ap.parse_args(argv)
+    if args.ablation and args.mode != "meko":
+        ap.error("--ablation no-promotion needs --mode meko")
+    condition = ABLATION if args.ablation else args.mode
+    if not args.aggregate_only:
+        router = LLMRouter.from_env(cache_dir=BENCH_CACHE_DIR, allow_fallback=False, cache_only=False)
+        try:
+            asyncio.run(
+                run_condition(
+                    condition,
+                    parse_seeds(args.seeds),
+                    router,
+                    max_runs=args.max_runs,
+                    results_dir=args.results_dir,
+                )
+            )
+        finally:
+            router.close()
+    counts = write_aggregates(args.results_dir)
+    print(f"valid runs: {counts}; wrote {args.results_dir}/summary.csv")
+    missing = [s for s in parse_seeds(args.seeds) if not is_done(args.results_dir, condition, s)]
+    if missing:
+        print(f"{condition}: seeds still to run: {missing}")
+        sys.exit(1)
+
+
+if __name__ == "__main__":
+    main()

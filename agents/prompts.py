@@ -1,0 +1,147 @@
+"""Case Analyst prompt (spec §7.5 prompt contract), kept consistent with kb/step-up-policy.md.
+
+`build_messages` renders the evidence and trims it to a token budget: 6,000 input tokens in Meko
+mode (§8 context budget); in baseline mode only the model window, cut oldest-first (§11).
+"""
+
+from __future__ import annotations
+
+import json
+import math
+from collections.abc import Sequence
+from typing import Any, Literal
+
+from pydantic import BaseModel
+
+from data.schema import Event, UserProfile
+
+EvidenceKind = Literal["event", "signal", "fingerprint", "playbook"]
+
+
+class Evidence(BaseModel):
+    """One piece of context shown to the LLM, citable by `id` (and linked from the trace)."""
+
+    id: str
+    kind: EvidenceKind
+    text: str
+    score: float | None = None  # signal: risk score; fingerprint: match quality
+    band: str | None = None  # fingerprint match band
+    promoted: bool | None = None  # fingerprint: promoted (confirmed) vs Librarian draft
+
+
+SYSTEM = """You are a fraud case analyst. Decide ALLOW, STEP_UP or BLOCK for one account.
+Use only the evidence given. Cite evidence by id. Prefer STEP_UP when unsure.
+BLOCK only if a promoted (confirmed) attacker fingerprint matches at the High band (match >= 0.75)
+OR money movement (new payee, test amount, large transfer) follows multiple strong signals from
+independent agents. A draft fingerprint is supporting evidence for STEP_UP, never BLOCK on its own.
+ALLOW only when the risk comes from location or network signals alone, no fingerprint matches at
+Mid or High band, and nothing about money movement or contact details is suspicious.
+Missing or incomplete evidence is never a reason to ALLOW. Confidence below 0.6 pairs with STEP_UP.
+why_plain: at most 3 short sentences a non-engineer understands, starting with the action
+("Blocked: ...", "Stepped up: ...", "Allowed: ...").
+Return a single json object only, with exactly these keys:
+{"action": "ALLOW|STEP_UP|BLOCK", "confidence": 0-1, "why_plain": "...",
+ "evidence_ids": ["ids from the evidence below"], "steps_considered": ["..."],
+ "what_would_change_my_mind": "..."}"""
+
+
+def est_tokens(messages: Sequence[dict[str, str]]) -> int:
+    """Conservative token estimate (~3.5 chars per token for this JSON-ish text)."""
+    return math.ceil(sum(len(m["content"]) for m in messages) / 3.5)
+
+
+def _one_line(text: str) -> str:
+    return " | ".join(p.strip() for p in text.splitlines() if p.strip())
+
+
+def _event_line(e: Event) -> str:
+    d = {k: v for k, v in e.for_agents().items() if v not in (None, {}, [])}
+    return f"- [{e.event_id}] " + json.dumps(d, separators=(",", ":"), default=str)
+
+
+def _ev_line(x: Evidence) -> str:
+    if x.kind == "fingerprint":
+        status = "promoted" if x.promoted else "draft"
+        return f"- [{x.id}] band={x.band} match={x.score or 0:.2f} status={status} :: {_one_line(x.text)}"
+    return f"- [{x.id}] {_one_line(x.text)}"
+
+
+def _render(
+    case_id: str,
+    user_id: str,
+    profile: UserProfile | None,
+    trigger: Event | None,
+    events: Sequence[Event],
+    signals: Sequence[Evidence],
+    patterns: Sequence[Evidence],
+    playbooks: Sequence[Evidence],
+    notes: Sequence[str],
+    include_events: bool,
+) -> list[dict[str, str]]:
+    def block(items: Sequence[str]) -> str:
+        return "\n".join(items) if items else "(none)"
+
+    parts = [
+        f"case: {case_id}, user: {user_id}",
+        "profile: " + (profile.model_dump_json() if profile else "(unknown)"),
+        "trigger_event:\n" + (_event_line(trigger) if trigger else "(none)"),
+    ]
+    if include_events:
+        parts.append("events (oldest first):\n" + block([_event_line(e) for e in events]))
+    parts += [
+        "signals:\n" + block([_ev_line(s) for s in signals]),
+        "pattern_matches:\n" + block([_ev_line(p) for p in patterns]),
+        "playbook_excerpts:\n" + block([_ev_line(p) for p in playbooks]),
+    ]
+    if notes:
+        parts.append("notes:\n" + "\n".join(f"- {n}" for n in notes))
+    parts.append("Return the decision as json.")
+    return [{"role": "system", "content": SYSTEM}, {"role": "user", "content": "\n\n".join(parts)}]
+
+
+def build_messages(
+    *,
+    case_id: str,
+    user_id: str,
+    profile: UserProfile | None,
+    trigger: Event | None,
+    events: Sequence[Event],
+    signals: Sequence[Evidence],
+    patterns: Sequence[Evidence],
+    playbooks: Sequence[Evidence],
+    mode: Literal["meko", "baseline"],
+    budget: int,
+    notes: Sequence[str] = (),
+) -> tuple[list[dict[str, str]], bool]:
+    """Messages within `budget` tokens, and whether anything had to be cut.
+
+    Meko mode drops the weakest context first (lowest-ranked playbook passage, lowest-score signal,
+    weakest fingerprint) and shows no raw event list (§7.5 contract). Baseline shows everything and
+    cuts oldest-first (events, then signals) only past the model window (§11)."""
+    ev, sg, pt, pb = list(events), list(signals), list(patterns), list(playbooks)
+    pools: list[list[Any]]
+    if mode == "meko":
+        sg.sort(key=lambda s: s.score or 0.0)
+        pt.sort(key=lambda p: p.score or 0.0)
+        pb.reverse()
+        pools = [pb, sg, pt]
+    else:
+        pools = [ev, sg]  # chronological lists: pop(0) drops the oldest
+
+    def render() -> list[dict[str, str]]:
+        order = (lambda xs: xs) if mode == "baseline" else (lambda xs: list(reversed(xs)))
+        return _render(
+            case_id, user_id, profile, trigger, ev, order(sg), order(pt), order(pb), notes, mode == "baseline"
+        )
+
+    msgs, truncated = render(), False
+    while est_tokens(msgs) > budget and any(pools):
+        next(p for p in pools if p).pop(0)
+        truncated = True
+        msgs = render()
+    if truncated:
+        note = "context truncated to fit the token budget"
+        msgs[1]["content"] = msgs[1]["content"].replace(
+            "Return the decision as json.", f"notes: {note}\n\nReturn the decision as json."
+        )
+    return msgs, truncated

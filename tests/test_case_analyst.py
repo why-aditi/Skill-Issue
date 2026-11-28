@@ -1,0 +1,246 @@
+"""Case Analyst (spec §7.5) over FakeMeko + FakeLLM: decide path, fallback, artifacts, resume, baseline."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+from collections.abc import Sequence
+from datetime import UTC, datetime, timedelta
+from typing import Any
+
+import pytest
+
+from agents import case_analyst
+from agents.case_analyst import ChaosKill, aresume_case, decide_case, resume_case
+from agents.config import load_config
+from agents.contracts import Case, Score, ScoredEvent, Signal
+from agents.prompts import est_tokens
+from data.schema import Event, UserProfile
+from llm import FakeLLM, LLMUnavailableError
+from meko import FakeMeko, MemoryCallLog, datapack
+from meko.formats import fingerprint_text, signal_text
+
+CFG = load_config()
+T0 = datetime(2026, 1, 3, 2, 0, tzinfo=UTC)
+UID = "u_4821"
+BLOCK = {
+    "action": "BLOCK",
+    "confidence": 0.9,
+    "why_plain": "Blocked: same attacker as confirmed takeovers on Day 1.",
+    "evidence_ids": ["fp_cs02"],
+    "steps_considered": ["checked fingerprint match", "checked money movement"],
+    "what_would_change_my_mind": "The user passes step-up from their usual phone.",
+}
+ALLOW = {**BLOCK, "action": "ALLOW", "confidence": 0.7, "why_plain": "Allowed: travel.", "evidence_ids": []}
+
+
+class Store:
+    def __init__(self, events: Sequence[Event]) -> None:
+        self.events = list(events)
+        self.hours: list[int] = []
+
+    def get_user_profile(self, user_id: str) -> UserProfile | None:
+        return UserProfile(user_id=user_id, home_country="NO", usual_asns=[2119], avg_txn_amount=80.0)
+
+    def recent_events(self, user_id: str, hours: int, *, until: datetime) -> Sequence[Event]:
+        self.hours.append(hours)
+        lo = until - timedelta(hours=hours)
+        return [e for e in self.events if e.user_id == user_id and lo <= e.ts <= until]
+
+
+def ev(i: int, hours_before: float, type_: str = "login") -> Event:
+    return Event(
+        event_id=f"ev_{i}",
+        ts=T0 - timedelta(hours=hours_before),
+        day=3,
+        type=type_,  # type: ignore[arg-type]
+        user_id=UID,
+        ip="185.22.14.7",
+        asn=64512,
+        country="RO",
+        ua_family="HeadlessChrome/Linux",
+    )
+
+
+EVENTS = [ev(1, 100), ev(2, 1), ev(3, 0)]
+CASE = Case(
+    case_id="c_001", run_id="r1", user_id=UID, opened_at=T0, trigger_event_id="ev_3", risk_at_open=0.8
+)
+
+
+async def seeded() -> tuple[FakeMeko, MemoryCallLog]:
+    logger = MemoryCallLog()
+    lib, field = FakeMeko.pair(logger=logger)
+    await field.memory_add(
+        datapack("signals"),
+        signal_text(
+            UID, "login_sentinel", 3, 0.72, {"new_asn": 64512, "ua": "HeadlessChrome/Linux"}, "6 failed"
+        ),
+    )
+    await field.memory_add(datapack("signals"), signal_text("u_9", "device", 3, 0.5, {"x": 1}, "other user"))
+    fp = await lib.memory_add(
+        datapack("patterns"),
+        fingerprint_text(
+            "fp_cs02",
+            "credential_stuffing",
+            1,
+            {"asn": 64512, "ip_prefix": "185.22.14.0/24", "ua_family": "HeadlessChrome/Linux"},
+            "failed logins then success",
+            "BLOCK on payee add",
+            ["c_011", "c_014"],
+        ),
+    )
+    await lib.memory_promote(fp.memory_id)
+    await lib.knowledgebase_upload_document(
+        datapack("playbooks"),
+        "step-up-policy.md",
+        "## When BLOCK is justified\nA promoted attacker fingerprint.",
+    )
+    logger.records.clear()
+    return lib, logger
+
+
+def tools(logger: MemoryCallLog) -> list[str]:
+    return [r.tool for r in logger.records]
+
+
+async def run(llm: FakeLLM, meko: FakeMeko | None, mode: str = "meko", **kw: Any) -> Any:
+    return await decide_case(
+        CASE,
+        mode=mode,  # type: ignore[arg-type]
+        cfg=CFG,
+        meko=meko,
+        llm=llm,
+        store=Store(EVENTS),
+        run_id="r1",
+        **kw,
+    )
+
+
+async def test_valid_decision_path() -> None:
+    meko, logger = await seeded()
+    llm = FakeLLM([BLOCK])
+    rec = await run(llm, meko)
+    assert rec.decision.action == "BLOCK" and not rec.llm_error
+    assert llm.call_count == 1
+    call = llm.calls[0]
+    assert call["json_mode"] and call["purpose"] == "case_analyst"
+    prompt = "\n".join(m["content"] for m in call["messages"])
+    assert "json" in prompt and est_tokens(call["messages"]) <= 6000
+    assert "fp_cs02" in prompt and "status=promoted" in prompt and "u_9" not in prompt
+    assert tools(logger).count("context_search") == 2
+    assert "track_token_usage" in tools(logger)
+    conv = await meko.conversation_get(rec.meko_conversation_id)
+    steps = [m.metadata["step"] for m in conv.messages]
+    assert steps == ["gather", "retrieve", "decide", "record"]
+    assert all(m.plan and m.reasoning for m in conv.messages)
+    assert conv.messages[-1].metadata["completed_steps"] == steps
+    assert rec.tokens_in > 0 and rec.meko_artifact_hash
+    art = await meko.artifact_get(rec.meko_artifact_hash)
+    body = json.loads(art.content)
+    assert body["decision"]["decision"]["action"] == "BLOCK" and body["markdown"].startswith("# Case c_001")
+
+
+async def test_bad_json_falls_back_to_step_up() -> None:
+    meko, logger = await seeded()
+    llm = FakeLLM(["this is not json"])
+    rec = await run(llm, meko)
+    assert rec.decision.action == "STEP_UP" and rec.llm_error
+    assert llm.call_count == 1  # the router's repair retry is the one retry; no extra graph attempt
+    assert rec.meko_artifact_hash  # STEP_UP is non-ALLOW -> case file written
+
+
+async def test_schema_violation_and_llm_down_never_allow() -> None:
+    meko, _ = await seeded()
+    rec = await run(FakeLLM([{"action": "ALLOW"}]), meko)  # missing keys -> invalid
+    assert rec.decision.action == "STEP_UP" and rec.llm_error
+
+    def down(messages: Any, purpose: str) -> Any:
+        raise LLMUnavailableError("all providers down")
+
+    rec = await run(FakeLLM(down), meko)
+    assert rec.decision.action == "STEP_UP" and rec.llm_error
+
+
+async def test_artifact_only_for_non_allow() -> None:
+    meko, logger = await seeded()
+    rec = await run(FakeLLM([ALLOW]), meko)
+    assert rec.decision.action == "ALLOW" and rec.meko_artifact_hash is None
+    assert "artifact_put" not in tools(logger)
+
+
+@pytest.mark.parametrize("kill_after", ["decide", "retrieve"])
+async def test_resume_does_not_repeat_llm_call(kill_after: str) -> None:
+    meko, logger = await seeded()
+    llm = FakeLLM([BLOCK])
+    with pytest.raises(ChaosKill):
+        await run(llm, meko, kill_after=kill_after)
+    searches_before = tools(logger).count("context_search")
+    out = await aresume_case("c_001")
+    assert out is not None and out["resumed"]
+    assert out["record"]["decision"]["action"] == "BLOCK"
+    assert llm.call_count == 1
+    assert tools(logger).count("context_search") == searches_before  # retrieve not redone
+    assert "gather" in out["skipped_steps"] and kill_after in out["skipped_steps"]
+    conv = await meko.conversation_get(out["record"]["meko_conversation_id"])
+    assert [m.metadata["step"] for m in conv.messages] == ["gather", "retrieve", "decide", "record"]
+    again = await aresume_case("c_001")
+    assert again is not None and not again["resumed"] and llm.call_count == 1
+
+
+def test_sync_resume_hook_and_chaos_switch() -> None:
+    async def setup() -> FakeLLM:
+        meko, _ = await seeded()
+        llm = FakeLLM([BLOCK])
+        case_analyst.arm_chaos("decide")
+        with pytest.raises(ChaosKill):
+            await run(llm, meko)
+        return llm
+
+    llm = asyncio.run(setup())
+    out = resume_case("c_001")
+    assert out is not None and out["record"]["decision"]["action"] == "BLOCK" and llm.call_count == 1
+    assert resume_case("nope") is None
+
+
+async def test_baseline_mode_makes_no_context_search() -> None:
+    meko, logger = await seeded()
+    llm = FakeLLM([BLOCK])
+    s = ScoredEvent(
+        run_id="r1",
+        event_id="ev_2",
+        user_id=UID,
+        agent="login_sentinel",
+        ts=EVENTS[1].ts,
+        day=3,
+        score=Score(base=0.7, boost=0.0, final=0.7, features={"new_asn": 64512}),
+    )
+    store = Store(EVENTS)
+    rec = await decide_case(
+        CASE,
+        mode="baseline",
+        cfg=CFG,
+        meko=meko,
+        llm=llm,
+        store=store,
+        run_id="r1",
+        prior_signals=[Signal(scored=s, summary="new network")],
+    )
+    assert rec.decision.action == "BLOCK"
+    assert "context_search" not in tools(logger)
+    prompt = llm.calls[0]["messages"][1]["content"]
+    assert "ev_1" in prompt  # 100 h old: full history, not the 48 h window
+    assert "sig_ev_2" in prompt and "Escalation within one account" in prompt  # full kb/ text
+    assert store.hours == [case_analyst.BASELINE_HISTORY_HOURS]
+
+
+async def test_baseline_truncates_oldest_first_and_flags(monkeypatch: pytest.MonkeyPatch) -> None:
+    full = FakeLLM([BLOCK])
+    await run(full, None, mode="baseline")
+    size = est_tokens(full.calls[0]["messages"])
+    monkeypatch.setattr(case_analyst, "BASELINE_WINDOW_TOKENS", size - 10)  # one event too many
+    llm = FakeLLM([BLOCK])
+    rec = await run(llm, None, mode="baseline")
+    prompt = llm.calls[0]["messages"][1]["content"]
+    assert "truncated" in prompt and "[ev_1]" not in prompt and "[ev_3]" in prompt  # oldest dropped
+    assert rec.meko_conversation_id is None
