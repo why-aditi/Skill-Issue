@@ -4,16 +4,18 @@ All times are simulated event time (ISO strings) plus `day`; never wall-clock in
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Any, Literal
+from typing import Any, Literal, get_args
 
 from pydantic import BaseModel, Field
 
-from data.schema import Event, UserProfile
+from data.schema import Event, Truth, UserProfile
 
 Action = Literal["ALLOW", "STEP_UP", "BLOCK"]
 CaseStatus = Literal["open", "decided", "confirmed", "dismissed"]
 PatternStatus = Literal["draft", "approved", "rejected", "promoted"]
 RunMode = Literal["meko", "baseline"]
+RunState = Literal["running", "paused", "stopped", "finished"]
+AgentName = Literal["login_sentinel", "device", "transaction", "support_channel", "case_analyst", "librarian"]
 
 
 # ---- runs -----------------------------------------------------------------
@@ -37,7 +39,7 @@ class RunStatus(BaseModel):
     run_id: str
     mode: RunMode
     seed: int
-    state: Literal["running", "paused", "stopped", "finished"]
+    state: RunState
     day: int  # current simulated day 1..5
     sim_time: datetime | None
     progress: float  # 0..1 of events replayed
@@ -81,11 +83,12 @@ class CaseSummary(BaseModel):
     risk_at_open: float
     status: CaseStatus
     action: Action | None  # latest decision, if any
+    matched_pattern_ids: list[str] = []  # union over this user's scores in this run
 
 
 class ScoreOut(BaseModel):
     event_id: str
-    agent: str
+    agent: AgentName
     base_score: float
     pattern_boost: float
     final_score: float
@@ -95,7 +98,7 @@ class ScoreOut(BaseModel):
 
 class CaseDetail(CaseSummary):
     profile: UserProfile | None
-    events: list[Event]  # account's events in the 48h before decision; truth only if ?reveal=1
+    events: list[EventOut]  # account's events in the 48h before decision; truth only if ?reveal=1
     signals: list[ScoreOut]  # scores >= 0.4 for this account in this run
     matched_patterns: list[PatternOut]
     decision: DecisionOut | None
@@ -172,5 +175,49 @@ class Health(BaseModel):
     quota: dict[str, int | None]  # remaining retrievals / conversation writes per identity
     demo_mode: bool
 
+
+# ---- SSE payloads (data of each `event: <name>` frame) ---------------------
+class EventOut(Event):
+    """Replayed event as the API serves it: truth is null/absent unless ?reveal=1."""
+
+    truth: Truth | None = None  # type: ignore[assignment]
+
+
+class SignalWritten(BaseModel):
+    event_id: str
+    user_id: str
+    agent: AgentName
+    final_score: float
+    meko_memory_id: str | None = None
+
+
+class DecisionEvent(DecisionOut):
+    case_id: str
+    user_id: str
+
+
+class DayEnd(BaseModel):
+    day: int
+
+
+class RunEnd(BaseModel):
+    state: RunState
+    events: int  # events replayed
+    error: bool = False  # pipeline raised mid-run
+
+
+SSE_PAYLOADS: dict[str, type[BaseModel]] = {
+    "event": EventOut,
+    "event_scored": ScoreOut,
+    "signal_written": SignalWritten,
+    "case_opened": CaseSummary,
+    "decision": DecisionEvent,
+    "pattern_drafted": PatternOut,
+    "pattern_promoted": PatternOut,
+    "selflearn_result": SelfLearnOut,
+    "day_end": DayEnd,
+    "run_end": RunEnd,
+}
+assert set(SSE_PAYLOADS) == set(get_args(SseName))
 
 CaseDetail.model_rebuild()

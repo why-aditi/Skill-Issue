@@ -24,6 +24,9 @@ export interface Event {
   truth: Truth;
 }
 
+/** Event as the API serves it (SSE `event`, CaseDetail.events): truth absent/null unless ?reveal=1. */
+export type EventOut = Omit<Event, "truth"> & { truth?: Truth | null };
+
 export interface UserProfile {
   user_id: string;
   home_country: string | null;
@@ -38,6 +41,8 @@ export type Action = "ALLOW" | "STEP_UP" | "BLOCK";
 export type CaseStatus = "open" | "decided" | "confirmed" | "dismissed";
 export type PatternStatus = "draft" | "approved" | "rejected" | "promoted";
 export type RunMode = "meko" | "baseline";
+export type RunState = "running" | "paused" | "stopped" | "finished";
+export type AgentName = "login_sentinel" | "device" | "transaction" | "support_channel" | "case_analyst" | "librarian";
 
 export interface RunCreate {
   mode: RunMode;
@@ -59,24 +64,14 @@ export interface RunStatus {
   run_id: string;
   mode: RunMode;
   seed: number;
-  state: "running" | "paused" | "stopped" | "finished";
+  state: RunState;
   day: number;
   sim_time: string | null;
   progress: number;
   counters: RunCounters;
 }
 
-export type SseName =
-  | "event"
-  | "event_scored"
-  | "signal_written"
-  | "case_opened"
-  | "decision"
-  | "pattern_drafted"
-  | "pattern_promoted"
-  | "selflearn_result"
-  | "day_end"
-  | "run_end";
+export type SseName = keyof SsePayloads;
 
 export interface DecisionOut {
   decision_id: string;
@@ -99,11 +94,12 @@ export interface CaseSummary {
   risk_at_open: number;
   status: CaseStatus;
   action: Action | null;
+  matched_pattern_ids: string[];
 }
 
 export interface ScoreOut {
   event_id: string;
-  agent: string;
+  agent: AgentName;
   base_score: number;
   pattern_boost: number;
   final_score: number;
@@ -113,7 +109,7 @@ export interface ScoreOut {
 
 export interface CaseDetail extends CaseSummary {
   profile: UserProfile | null;
-  events: Event[];
+  events: EventOut[];
   signals: ScoreOut[];
   matched_patterns: PatternOut[];
   decision: DecisionOut | null;
@@ -186,4 +182,41 @@ export interface Health {
   llm: Record<string, Probe>;
   quota: Record<string, number | null>;
   demo_mode: boolean;
+}
+
+// SSE payloads: data of each `event: <name>` frame (api/schemas.py SSE_PAYLOADS)
+export interface SignalWritten {
+  event_id: string;
+  user_id: string;
+  agent: AgentName;
+  final_score: number;
+  meko_memory_id: string | null;
+}
+
+export interface DecisionEvent extends DecisionOut {
+  case_id: string;
+  user_id: string;
+}
+
+export interface DayEnd {
+  day: number;
+}
+
+export interface RunEnd {
+  state: RunState;
+  events: number;
+  error?: boolean; // omitted by the replayer's normal run_end
+}
+
+export interface SsePayloads {
+  event: EventOut;
+  event_scored: ScoreOut;
+  signal_written: SignalWritten;
+  case_opened: CaseSummary;
+  decision: DecisionEvent;
+  pattern_drafted: PatternOut;
+  pattern_promoted: PatternOut;
+  selflearn_result: SelfLearnOut;
+  day_end: DayEnd;
+  run_end: RunEnd;
 }

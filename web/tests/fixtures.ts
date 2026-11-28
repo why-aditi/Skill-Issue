@@ -1,5 +1,5 @@
 import { test as base, expect, type Page, type Route } from "@playwright/test";
-import type { BenchSummary, CaseDetail, CaseSummary, CaseTrace, Event, Health, PatternOut, RunStatus, ScoreOut, SelfLearnOut } from "../lib/types";
+import type { BenchSummary, CaseDetail, CaseSummary, CaseTrace, Event, Health, PatternOut, RunStatus, ScoreOut, SelfLearnOut, SseName, SsePayloads } from "../lib/types";
 
 export const API = "http://localhost:8000";
 
@@ -19,21 +19,24 @@ export const events: Event[] = [
 
 const score: ScoreOut = { event_id: "ev_000001", agent: "login_sentinel", base_score: 0.62, pattern_boost: 0.2, final_score: 0.82, features: {}, matched_pattern_ids: ["pat_1"] };
 
-export const caseSummary: CaseSummary = { case_id: "case_1", run_id: "run_1", user_id: "u_4821", opened_at: "2026-01-03T10:15:00Z", day: 3, risk_at_open: 0.82, status: "decided", action: "STEP_UP" };
+export const caseSummary: CaseSummary = { case_id: "case_1", run_id: "run_1", user_id: "u_4821", opened_at: "2026-01-03T10:15:00Z", day: 3, risk_at_open: 0.82, status: "decided", action: "STEP_UP", matched_pattern_ids: ["pat_1"] };
 
-export const runStatus = (events: number): RunStatus => ({
-  run_id: "run_1", mode: "meko", seed: 42, state: "running", day: 1, sim_time: "2026-01-01T09:00:00Z", progress: events / 100,
+export const runStatus = (events: number, state: RunStatus["state"] = "running"): RunStatus => ({
+  run_id: "run_1", mode: "meko", seed: 42, state, day: 1, sim_time: "2026-01-01T09:00:00Z", progress: events / 100,
   counters: { events, signals: Math.floor(events / 4), cases: 1, decisions: 1, llm_calls: 3, meko_calls: 7 },
 });
 
+const decision: CaseDetail["decision"] = { decision_id: "dec_1", action: "STEP_UP", confidence: 0.91, decided_at: "2026-01-03T10:15:04Z", meko_conversation_id: "conv_1", meko_artifact_hash: "abc", tokens_in: 1800, tokens_out: 220, latency_ms: 2100 };
+
+const frame = <K extends SseName>(name: K, data: SsePayloads[K]) => `event: ${name}\ndata: ${JSON.stringify(data)}\n\n`;
 export const sseBody = [
-  ...events.map((e) => ["event", e] as const),
-  ["event_scored", score] as const,
-  ["signal_written", { agent: "login_sentinel" }] as const,
-  ["case_opened", caseSummary] as const,
-  ["decision", { case_id: "case_1", action: "STEP_UP" }] as const,
-  ["run_end", {}] as const,
-].map(([n, d]) => `event: ${n}\ndata: ${JSON.stringify(d)}\n\n`).join("");
+  ...events.map((e) => frame("event", { ...e, truth: undefined })), // truth stripped, as without ?reveal=1
+  frame("event_scored", score),
+  frame("signal_written", { event_id: "ev_000001", user_id: "u_4821", agent: "login_sentinel", final_score: 0.82, meko_memory_id: "mem_9" }),
+  frame("case_opened", caseSummary),
+  frame("decision", { ...decision!, case_id: "case_1", user_id: "u_4821" }),
+  frame("run_end", { state: "finished", events: 4 }),
+].join("");
 
 export const draft: PatternOut = { pattern_id: "pat_2", meko_memory_id: "mem_2", status: "draft", source_case_ids: ["case_1"], features: { text: "ASN 64500 + headless UA + reset within 5 min", asn: 64500 }, approved_by: null, approved_at: null, used_by_agents: 0 };
 export const promoted: PatternOut = { ...draft, pattern_id: "pat_1", meko_memory_id: "mem_1", status: "promoted", source_case_ids: ["case_0"], approved_by: "analyst", approved_at: "2026-01-01T12:00:00Z", used_by_agents: 3 };
@@ -44,7 +47,7 @@ export const caseDetail: CaseDetail = {
   events: events.slice(0, 2),
   signals: [score],
   matched_patterns: [promoted],
-  decision: { decision_id: "dec_1", action: "STEP_UP", confidence: 0.91, decided_at: "2026-01-03T10:15:04Z", meko_conversation_id: "conv_1", meko_artifact_hash: "abc", tokens_in: 1800, tokens_out: 220, latency_ms: 2100 },
+  decision,
   takeover_lead_events: 4,
 };
 
@@ -80,6 +83,7 @@ const json = (route: Route, body: unknown) => route.fulfill({ status: 200, heade
 /** Mock the whole API; state is per page so approve moves a draft to promoted. */
 export async function mockApi(page: Page) {
   let polls = 0;
+  let state: RunStatus["state"] = "running";
   const patterns = [draft, promoted].map((p) => ({ ...p }));
   await page.route(`${API}/**`, (route) => {
     const req = route.request();
@@ -87,9 +91,14 @@ export async function mockApi(page: Page) {
     const p = url.pathname;
     if (req.method() === "OPTIONS") return route.fulfill({ status: 204, headers: CORS });
     if (p === "/health") return json(route, health);
-    if (p === "/runs" && req.method() === "POST") return json(route, runStatus(0));
+    if (p === "/runs" && req.method() === "POST") return json(route, runStatus(0, (state = "running")));
+    const ctl = p.match(/^\/runs\/run_1\/(pause|resume|stop)$/);
+    if (ctl) {
+      state = ({ pause: "paused", resume: "running", stop: "stopped" } as const)[ctl[1] as "pause" | "resume" | "stop"];
+      return json(route, runStatus(polls, state));
+    }
     if (p === "/runs/run_1/stream") return route.fulfill({ status: 200, headers: { ...CORS, "content-type": "text/event-stream" }, body: sseBody });
-    if (p === "/runs/run_1") return json(route, runStatus(Math.min(100, (polls += 12))));
+    if (p === "/runs/run_1") return json(route, runStatus(Math.min(100, (polls += 12)), state));
     if (p === "/cases") return json(route, [caseSummary]);
     if (p === "/cases/case_1") return json(route, caseDetail);
     if (p === "/cases/case_1/trace") return json(route, trace);

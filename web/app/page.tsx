@@ -3,14 +3,21 @@
 import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
 import { api, post, simTime, useReveal, withReveal, API_URL } from "@/lib/api";
-import type { CaseSummary, Event, EventType, RunCreate, RunMode, RunStatus, ScoreOut, SseName } from "@/lib/types";
+import type { AgentName, CaseSummary, EventOut, EventType, RunCreate, RunMode, RunStatus, SseName, SsePayloads } from "@/lib/types";
 import { ActionBadge, Badge, Button, Card, Empty, ErrorBox } from "@/components/ui";
 
 const LANES: EventType[] = ["login", "device", "txn", "support"];
 const LANE_LABEL: Record<EventType, string> = { login: "Login", device: "Device", txn: "Transaction", support: "Support" };
-const AGENTS = ["Login Sentinel", "Device", "Transaction", "Support-Channel", "Case Analyst", "Librarian"] as const;
-type Agent = (typeof AGENTS)[number];
-const LANE_AGENT: Record<EventType, Agent> = { login: "Login Sentinel", device: "Device", txn: "Transaction", support: "Support-Channel" };
+const AGENT_LABEL: Record<AgentName, string> = {
+  login_sentinel: "Login Sentinel",
+  device: "Device",
+  transaction: "Transaction",
+  support_channel: "Support-Channel",
+  case_analyst: "Case Analyst",
+  librarian: "Librarian",
+};
+const AGENTS = Object.keys(AGENT_LABEL) as AgentName[];
+const LANE_AGENT: Record<EventType, AgentName> = { login: "login_sentinel", device: "device", txn: "transaction", support: "support_channel" };
 const COUNTERS = [
   ["events", "Events"],
   ["signals", "Signals"],
@@ -21,20 +28,7 @@ const COUNTERS = [
 ] as const;
 const SSE: SseName[] = ["event", "event_scored", "signal_written", "case_opened", "decision", "pattern_drafted", "pattern_promoted", "selflearn_result", "day_end", "run_end"];
 
-/** Backend agent names aren't enumerated in the contract; match loosely. */
-function agentOf(name: unknown): Agent | null {
-  const s = String(name ?? "").toLowerCase();
-  if (s.includes("login") || s.includes("sentinel")) return "Login Sentinel";
-  if (s.includes("device")) return "Device";
-  if (s.includes("txn") || s.includes("transaction")) return "Transaction";
-  if (s.includes("support")) return "Support-Channel";
-  if (s.includes("case") || s.includes("analyst")) return "Case Analyst";
-  if (s.includes("librarian")) return "Librarian";
-  return null;
-}
-
-type Row = { ev: Event; score?: number };
-type Toast = CaseSummary & { action: CaseSummary["action"] };
+type Row = { ev: EventOut; score?: number };
 const MAX_ROWS = 40;
 
 export default function LiveHive() {
@@ -45,10 +39,12 @@ export default function LiveHive() {
   const [stream, setStream] = useState<"idle" | "live" | "reconnecting" | "ended">("idle");
   const [lanes, setLanes] = useState<Record<EventType, Row[]>>({ login: [], device: [], txn: [], support: [] });
   const [fired, setFired] = useState<Record<string, number>>({});
-  const [toasts, setToasts] = useState<Toast[]>([]);
+  const [toasts, setToasts] = useState<CaseSummary[]>([]);
   const [clock, setClock] = useState<{ ts: string | null; day: number | null }>({ ts: null, day: null });
   const laneOf = useRef(new Map<string, EventType>());
   const runId = run?.run_id;
+  const runState = run?.state;
+  const active = runState === "running" || runState === "paused";
 
   async function start() {
     setError(null);
@@ -65,38 +61,46 @@ export default function LiveHive() {
     }
   }
 
+  async function control(action: "pause" | "resume" | "stop") {
+    if (!runId) return;
+    setError(null);
+    try {
+      setRun(await post<RunStatus>(`/runs/${runId}/${action}`));
+    } catch (e) {
+      setError((e as Error).message);
+    }
+  }
+
   // Live stream
   useEffect(() => {
     if (!runId) return;
     const es = new EventSource(API_URL + withReveal(`/runs/${runId}/stream`, reveal));
-    const fire = (a: Agent | null) => a && setFired((f) => ({ ...f, [a]: (f[a] ?? 0) + 1 }));
-    const handlers: Partial<Record<SseName, (d: Record<string, unknown>) => void>> = {
-      event: (d) => {
-        const ev = d as unknown as Event;
+    const fire = (a: AgentName) => setFired((f) => ({ ...f, [a]: (f[a] ?? 0) + 1 }));
+    const handlers: { [K in SseName]?: (d: SsePayloads[K]) => void } = {
+      event: (ev) => {
         if (!LANES.includes(ev.type)) return;
         laneOf.current.set(ev.event_id, ev.type);
         setClock({ ts: ev.ts, day: ev.day });
         setLanes((l) => ({ ...l, [ev.type]: [{ ev }, ...l[ev.type]].slice(0, MAX_ROWS) }));
       },
-      event_scored: (d) => {
-        const s = d as unknown as ScoreOut;
+      event_scored: (s) => {
         const lane = laneOf.current.get(s.event_id);
-        fire(agentOf(s.agent) ?? (lane ? LANE_AGENT[lane] : null));
+        fire(s.agent);
         if (lane) setLanes((l) => ({ ...l, [lane]: l[lane].map((r) => (r.ev.event_id === s.event_id ? { ...r, score: s.final_score } : r)) }));
       },
-      signal_written: (d) => fire(agentOf(d.agent)),
+      signal_written: (d) => fire(d.agent),
       case_opened: (d) => {
-        fire("Case Analyst");
-        setToasts((t) => [d as unknown as Toast, ...t].slice(0, 5));
+        fire("case_analyst");
+        setToasts((t) => [d, ...t].slice(0, 5));
       },
       decision: (d) => {
-        fire("Case Analyst");
-        if (d.case_id) setToasts((t) => t.map((c) => (c.case_id === d.case_id ? { ...c, action: d.action as Toast["action"] } : c)));
+        fire("case_analyst");
+        setToasts((t) => t.map((c) => (c.case_id === d.case_id ? { ...c, action: d.action } : c)));
       },
-      pattern_drafted: () => fire("Librarian"),
-      pattern_promoted: () => fire("Librarian"),
-      selflearn_result: () => fire("Librarian"),
-      day_end: (d) => typeof d.day === "number" && setClock((c) => ({ ...c, day: d.day as number })),
+      pattern_drafted: () => fire("librarian"),
+      pattern_promoted: () => fire("librarian"),
+      selflearn_result: () => fire("librarian"),
+      day_end: (d) => setClock((c) => ({ ...c, day: d.day })),
       run_end: () => {
         es.close();
         setStream("ended");
@@ -105,7 +109,7 @@ export default function LiveHive() {
     for (const name of SSE)
       es.addEventListener(name, (m) => {
         try {
-          handlers[name]?.(JSON.parse((m as MessageEvent).data));
+          (handlers[name] as ((d: unknown) => void) | undefined)?.(JSON.parse((m as MessageEvent).data));
         } catch {}
       });
     es.onopen = () => setStream("live");
@@ -114,7 +118,6 @@ export default function LiveHive() {
   }, [runId, reveal]);
 
   // Counters: poll run status while it runs
-  const runState = run?.state;
   useEffect(() => {
     if (!runId || runState === "finished" || runState === "stopped") return;
     const t = setInterval(() => {
@@ -151,9 +154,12 @@ export default function LiveHive() {
             <label className="flex items-center gap-2 pb-2 text-xs text-dim">
               <input type="checkbox" checked={form.demo} onChange={(e) => setForm({ ...form, demo: e.target.checked })} /> demo mode
             </label>
-            <Button onClick={start} disabled={runState === "running"}>
+            <Button onClick={start} disabled={active}>
               {runState === "running" ? "Running…" : "Start run"}
             </Button>
+            <Button variant="ghost" onClick={() => control("pause")} disabled={runState !== "running"}>Pause</Button>
+            <Button variant="ghost" onClick={() => control("resume")} disabled={runState !== "paused"}>Resume</Button>
+            <Button variant="bad" onClick={() => control("stop")} disabled={!active}>Stop</Button>
             {run && (
               <span className="pb-1.5 font-mono text-xs text-dim">
                 {run.run_id} · {run.mode} · seed {run.seed} · {run.state} · {Math.round(run.progress * 100)}% · stream {stream}
@@ -184,7 +190,7 @@ export default function LiveHive() {
       <div className="flex flex-wrap gap-2">
         {AGENTS.map((a) => (
           <span key={`${a}-${fired[a] ?? 0}`} data-testid={`agent-${a}`} data-fired={fired[a] ?? 0} className={`rounded-full border px-3 py-1 text-xs ${fired[a] ? "animate-flash border-accent/60 text-accent" : "border-line text-dim"}`}>
-            ● {a} {fired[a] ? <span className="font-mono text-dim">×{fired[a]}</span> : null}
+            ● {AGENT_LABEL[a]} {fired[a] ? <span className="font-mono text-dim">×{fired[a]}</span> : null}
           </span>
         ))}
       </div>
@@ -192,7 +198,7 @@ export default function LiveHive() {
       <div className="grid grid-cols-[minmax(0,1fr)_18rem] gap-4">
         <div className="grid grid-cols-4 gap-3">
           {LANES.map((lane) => (
-            <Card key={lane} title={LANE_LABEL[lane]} right={<span className="font-mono text-[11px] text-dim">{LANE_AGENT[lane]}</span>} className="h-[32rem] overflow-hidden">
+            <Card key={lane} title={LANE_LABEL[lane]} right={<span className="font-mono text-[11px] text-dim">{AGENT_LABEL[LANE_AGENT[lane]]}</span>} className="h-[32rem] overflow-hidden">
               <ul data-testid={`lane-${lane}`} className="space-y-1.5">
                 {lanes[lane].length === 0 && <Empty>{run ? "waiting for events…" : "start a run"}</Empty>}
                 {lanes[lane].map(({ ev, score }) => (

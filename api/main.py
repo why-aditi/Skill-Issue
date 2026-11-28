@@ -47,6 +47,7 @@ from api.schemas import (
     CaseTrace,
     DayMetric,
     DecisionOut,
+    EventOut,
     EvidenceBullet,
     Health,
     PatternOut,
@@ -59,7 +60,7 @@ from api.schemas import (
 )
 from bench.export import REPRODUCE, RESULTS
 from bench.score import Dec, campaign_results
-from data.schema import Truth, UserProfile
+from data.schema import UserProfile
 from sim.bus import EventBus
 from sim.replayer import MAX_SLEEP_S, Replayer, load_events, row_to_event
 
@@ -280,6 +281,11 @@ def _latest_decision(s: Session, case_id: str) -> Decision | None:
 def _summary(s: Session, c: Case) -> CaseSummary:
     d = _latest_decision(s, c.case_id)
     trigger = s.get(EventRow, c.trigger_event_id)
+    pids = s.scalars(
+        select(ScoreRow.matched_pattern_ids)
+        .join(EventRow, EventRow.event_id == ScoreRow.event_id)
+        .where(ScoreRow.run_id == c.run_id, EventRow.user_id == c.user_id)
+    )
     return CaseSummary(
         case_id=c.case_id,
         run_id=c.run_id,
@@ -289,6 +295,7 @@ def _summary(s: Session, c: Case) -> CaseSummary:
         risk_at_open=c.risk_at_open,
         status=c.status,
         action=d.action if d else None,
+        matched_pattern_ids=sorted({p for ids in pids for p in ids or []}),
     )
 
 
@@ -338,7 +345,9 @@ def _detail(s: Session, case_id: str, reveal: bool) -> CaseDetail:
         )
         .order_by(EventRow.ts, EventRow.event_id)
     )
-    events = [e if reveal else e.model_copy(update={"truth": Truth()}) for e in map(row_to_event, rows)]
+    events = [
+        EventOut(**e.model_dump(exclude=None if reveal else {"truth"})) for e in map(row_to_event, rows)
+    ]
     signals = _signals(s, c)
     pids = sorted({p for sc in signals for p in sc.matched_pattern_ids or []})
     user = s.get(User, c.user_id)
@@ -362,7 +371,7 @@ def list_cases(s: DB, run_id: str | None = None, status: CaseStatus | None = Non
         q = q.where(Case.run_id == run_id)
     if status:
         q = q.where(Case.status == status)
-    # shortcut: N+1 per case (decision + trigger day); fine for ~60 cases/run, batch if lists grow
+    # shortcut: N+1 per case (decision, trigger day, pattern ids); fine for ~60 cases, batch if lists grow
     return [_summary(s, c) for c in s.scalars(q)]
 
 
