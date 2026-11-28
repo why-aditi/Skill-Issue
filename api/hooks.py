@@ -22,8 +22,14 @@ def pipeline(run_id: str, mode: str, bus: EventBus) -> OnEvent | None:
       decision -> DecisionEvent         pattern_drafted / pattern_promoted -> PatternOut
       selflearn_result -> SelfLearnOut  (`event`, `day_end`, `run_end` are published by the replayer)
     `agent` fields must be an `AgentName` (login_sentinel, device, transaction, support_channel,
-    case_analyst, librarian); use the same names in scores.agent rows (ScoreOut validates them)."""
-    return None
+    case_analyst, librarian); use the same names in scores.agent rows (ScoreOut validates them).
+
+    Wired to agents.pipeline through api.agent_bridge.PersistingBus, which writes the scores/cases/
+    decisions rows and republishes agents/ contract models in the SSE shapes above."""
+    from agents.pipeline import pipeline as agents_pipeline  # lazy: keeps api import light
+    from api.agent_bridge import PersistingBus
+
+    return agents_pipeline(run_id, mode, PersistingBus(bus, run_id))  # type: ignore[arg-type]
 
 
 def meko_trace(case_id: str, meko_conversation_id: str | None) -> CaseTrace | None:

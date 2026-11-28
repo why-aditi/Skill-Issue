@@ -288,7 +288,9 @@ def test_run_stream_order(client: TestClient) -> None:
     assert r.status_code == 201
     run = RunStatus.model_validate(r.json())
     msgs = sse(client, f"/runs/{run.run_id}/stream")
-    assert [(n, d.get("event_id") or d.get("day")) for n, d in msgs] == [
+    replayer = [(n, d) for n, d in msgs if n in {"event", "day_end", "run_end"}]
+    assert any(n == "event_scored" for n, _ in msgs)  # agents pipeline is wired via api.agent_bridge
+    assert [(n, d.get("event_id") or d.get("day")) for n, d in replayer] == [
         ("event", "ev_1"),
         ("event", "ev_2"),
         ("event", "ev_3"),
@@ -298,11 +300,12 @@ def test_run_stream_order(client: TestClient) -> None:
         ("day_end", 2),
         ("run_end", None),
     ]
-    assert all("truth" not in d for _, d in msgs)
+    assert all("truth" not in d for _, d in replayer)
     for n, d in msgs:
         SSE_PAYLOADS[n].model_validate(d)  # stream frames match the typed SSE contract
     revealed = sse(client, f"/runs/{run.run_id}/stream?reveal=1")
-    assert revealed[2][1]["truth"]["is_takeover_point"] is True
+    revealed_events = [d for n, d in revealed if n == "event"]
+    assert revealed_events[2]["truth"]["is_takeover_point"] is True
     st = RunStatus.model_validate(client.get(f"/runs/{run.run_id}").json())
     assert st.state == "finished" and st.progress == 1.0 and st.counters.events == 5 and st.mode == "baseline"
     assert client.get("/runs/r_fix").json()["state"] == "finished"  # Postgres-only run
