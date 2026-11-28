@@ -136,7 +136,7 @@ Every call uses the same model, Groq `openai/gpt-oss-120b` at temperature 0. A r
 - Caught before takeover.
 - Lead time, the number of events between the first STEP_UP or BLOCK and the takeover. Lead time on the 5 returning attackers is the headline number.
 - False positive rate.
-- Decision quality: agreement with ground truth, plus explanation quality judged by Mistral Medium (`mistral-medium-2604`, a different model family).
+- Decision quality: agreement with ground truth, plus explanation quality judged by Qwen (`qwen/qwen3.8-27b` on Groq, a different model family from the decider).
 - Tokens per decision, LLM calls per 100 events, and p50/p95 latency.
 
 Full protocol: [docs/methodology.md](docs/methodology.md). Internals: [docs/architecture.md](docs/architecture.md).
@@ -210,7 +210,7 @@ FastAPI, typed with Pydantic (`api/schemas.py`). Write endpoints need the `X-Dem
 ```
 agents/   LangGraph agents, scoring rules, prompts
 meko/     typed Meko client (MCP), call logging, quota meter
-llm/      LiteLLM router (Groq → Mistral → Groq Qwen), disk cache
+llm/      LiteLLM router (Groq gpt-oss → Groq Qwen), disk cache
 data/     RBA sampling, synthetic layers, campaign specs, loader
 sim/      event bus + replayer
 api/      FastAPI app, Postgres models, response contract, agent hooks

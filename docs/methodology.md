@@ -38,7 +38,7 @@ Escalation means a decision of STEP_UP or BLOCK.
 | Lead time | For a caught campaign: the number of the campaign's events from the first escalation up to and including the takeover point (so it is at least 1). A missed campaign scores 0. Higher is better. |
 | Returning-attacker lead time (headline) | Lead time over the 5 returning campaigns (`returns_of` in `data/campaigns.yaml`) |
 | False positive rate | Benign accounts that were escalated, divided by benign accounts with any case. An account is benign if it has no attack event. |
-| Decision quality | Agreement with ground truth, plus a 1–5 explanation score from Mistral Medium (`mistral-medium-2604`) on a fixed rubric over 30 sampled decisions per condition. The judge is a different model family from the decider. *(Not implemented yet.)* |
+| Decision quality | Agreement with ground truth, plus a 1–5 explanation score from Qwen (`qwen/qwen3.8-27b` on Groq, called without fallback) on a fixed rubric over 30 sampled decisions per condition. The judge is a different model family from the decider. *(Not implemented yet.)* |
 | Tokens per decision; total tokens; LLM calls per 100 events | From `llm_calls` |
 | Latency p50 / p95 per decision | From `decisions` |
 | Meko searches by match band | From `meko_calls`: high ≥ 0.75, medium 0.50–0.75, low < 0.50, none |

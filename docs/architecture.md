@@ -12,7 +12,7 @@ The [README](../README.md) gives the overview. This document covers the internal
 | Replayer | `sim/replayer.py` | Replays events by `ts` at 1x–500x (`speed=0` is instant). Supports pause, resume and stop. Awaits an `on_event` hook per event, then publishes `event`, `day_end` and `run_end`. |
 | Agents | `agents/` | Four rule-based signal agents, the LLM Case Analyst and the LLM Pattern Librarian. |
 | Meko client | `meko/` | Typed wrappers for every Meko tool. Each call is logged to `meko_calls`, which also drives the quota meter. |
-| LLM router | `llm/` | LiteLLM fallback chain Groq → Mistral → Groq Qwen. Adds a SQLite disk cache, a token bucket per key, and logging to `llm_calls` plus `track_token_usage`. |
+| LLM router | `llm/` | LiteLLM fallback chain Groq gpt-oss → Groq Qwen. Adds a SQLite disk cache, a token bucket per key, and logging to `llm_calls` plus `track_token_usage`. |
 | API | `api/main.py` | FastAPI REST plus one SSE stream. Response models are in `api/schemas.py`. |
 | Agent hooks | `api/hooks.py` | The seam between the API and the agents. Each hook is a typed no-op until the agent code fills it. |
 | Web | `web/` | Next.js 15 console. `web/lib/types.ts` mirrors `api/schemas.py`. |
@@ -23,12 +23,10 @@ The [README](../README.md) gives the overview. This document covers the internal
 | Order | Provider | Model | Used for |
 |---|---|---|---|
 | 1 | Groq | `openai/gpt-oss-120b` | Case Analyst and Librarian; every benchmark call, in both conditions |
-| 2 | Mistral | `mistral-small-2603` | Live-demo fallback |
-| 2 | Mistral | `mistral-medium-2604` | Fingerprint drafting fallback; benchmark explanation judge (a different family from the decider) |
-| 3 | Groq | `qwen/qwen3.8-27b` | Last-resort fallback (separate per-model Groq quota) |
+| 2 | Groq | `qwen/qwen3.8-27b` | Live-demo fallback (separate per-model quota); fingerprint drafting; benchmark explanation judge (a different family from the decider, called without fallback) |
 | dev | Groq | `openai/gpt-oss-20b` | Unit tests and prompt iteration |
 
-**Change from the spec (Nov 28, 2026).** Groq no longer serves `llama-3.3-70b-versatile` or `llama-3.1-8b-instant`, Mistral has no `mistral-large`, and GitHub Models was retired on July 30, 2026. Model availability was checked against each provider's model list with our keys. Groq free tier per model: 30 req/min, 1,000 req/day, 8K tokens/min, **200K tokens/day** per org. The token cap, not the request cap, limits benchmark runs.
+**Change from the spec (Nov 28, 2026).** Groq no longer serves `llama-3.3-70b-versatile` or `llama-3.1-8b-instant`, Mistral's API now needs paid pay-as-you-go (no free tier; dropped to keep zero spend), and GitHub Models was retired on July 30, 2026. Model availability was checked against each provider's model list with our keys. Groq free tier per model: 30 req/min, 1,000 req/day, 8K tokens/min, **200K tokens/day** per org. The token cap, not the request cap, limits benchmark runs.
 
 ## One event, end to end
 
