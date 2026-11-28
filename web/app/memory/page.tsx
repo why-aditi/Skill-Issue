@@ -3,17 +3,15 @@
 import { Background, Controls, Position, ReactFlow, type Edge, type Node } from "@xyflow/react";
 import "@xyflow/react/dist/style.css";
 import { useRouter } from "next/navigation";
-import { useEffect, useMemo, useState } from "react";
-import { api, useApi } from "@/lib/api";
-import type { CaseDetail, CaseSummary, PatternOut } from "@/lib/types";
-import { Async, Card, Empty, ErrorBox } from "@/components/ui";
-
-// shortcut: CaseSummary has no matched_pattern_ids, so we fetch each case's detail (capped); add the field to the list endpoint if runs get big.
-const MAX_DETAILS = 60;
+import { useMemo } from "react";
+import { useApi } from "@/lib/api";
+import type { CaseSummary, PatternOut } from "@/lib/types";
+import { Async, Card, Empty } from "@/components/ui";
 
 const box = (border: string, bg = "#0d1117") => ({ background: bg, color: "#d7e0ea", border: `1px solid ${border}`, borderRadius: 6, fontSize: 11, fontFamily: "ui-monospace, monospace", width: 170 });
 
-function buildGraph(patterns: PatternOut[], cases: CaseSummary[], matches: Record<string, string[]>) {
+function buildGraph(patterns: PatternOut[], cases: CaseSummary[]) {
+  const matches = Object.fromEntries(cases.map((c) => [c.case_id, c.matched_pattern_ids]));
   const nodes: Node[] = [];
   const edges: Edge[] = [];
   const caseIds = new Set(cases.map((c) => c.case_id));
@@ -57,21 +55,12 @@ function buildGraph(patterns: PatternOut[], cases: CaseSummary[], matches: Recor
 
 function Graph({ patterns, cases }: { patterns: PatternOut[]; cases: CaseSummary[] }) {
   const router = useRouter();
-  const [matches, setMatches] = useState<Record<string, string[]> | null>(null);
-  const [err, setErr] = useState<string | null>(null);
-  useEffect(() => {
-    Promise.all(cases.slice(0, MAX_DETAILS).map((c) => api<CaseDetail>(`/cases/${c.case_id}`).then((d) => [c.case_id, d.matched_patterns.map((p) => p.pattern_id)] as const)))
-      .then((pairs) => setMatches(Object.fromEntries(pairs)))
-      .catch((e: Error) => setErr(e.message));
-  }, [cases]);
-  const g = useMemo(() => buildGraph(patterns, cases, matches ?? {}), [patterns, cases, matches]);
-  if (err) return <ErrorBox error={err} />;
+  const g = useMemo(() => buildGraph(patterns, cases), [patterns, cases]);
   if (g.nodes.length === 0) return <Empty>No fingerprints or cases yet.</Empty>;
   return (
     <>
       <p className="mb-2 text-xs text-dim">
         {patterns.length} fingerprints · {cases.length} cases · <span className="text-bad">{g.returning} returning attacker{g.returning === 1 ? "" : "s"}</span>
-        {matches === null && " · loading matches…"}
       </p>
       <div data-testid="memory-graph" className="h-[70vh] rounded border border-line">
         <ReactFlow nodes={g.nodes} edges={g.edges} fitView colorMode="dark" proOptions={{ hideAttribution: true }} onNodeClick={(_, n) => n.id.startsWith("c:") && router.push(`/cases/${n.id.slice(2)}`)}>

@@ -41,3 +41,4 @@ strict = true
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
 testpaths = ["tests"]
+markers = ["e2e: full 5-day replay through api.hooks.pipeline (spec §13, nightly)"]

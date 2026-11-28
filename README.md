@@ -1,0 +1,234 @@
+# Skill Issue
+
+**Same trick twice? Skill issue.**
+
+Skill Issue is a multi-agent account-takeover (ATO) defence. When one agent becomes suspicious, every agent remembers. Four cheap rule-based agents watch logins, devices, transactions and support calls. An LLM Case Analyst decides what to do about risky accounts. A Pattern Librarian turns confirmed attacks into shared attacker fingerprints, and a human approves each fingerprint before it spreads. The memory layer is [Meko](https://mekodata.ai), so an attacker caught on Day 1 is stopped at the first probe when they come back on Day 3.
+
+Built for **ContextCon** (Meko by YugabyteDB × HackerEarth). It targets theme 03, agentic fraud detection, and also covers theme 07 (auditability) and theme 08 (token efficiency).
+
+[![Built with Meko](https://img.shields.io/badge/built%20with-Meko-4b7bec)](https://mekodata.ai)
+![Python 3.12](https://img.shields.io/badge/python-3.12-blue)
+![Next.js 15](https://img.shields.io/badge/next.js-15-black)
+
+> **Status (Nov 28, 2026): in development.** The data pipeline, backend, benchmark harness and UI are working. The detection agents, the Meko client and the LLM router are being built (Phase 2). Results, the demo link and the video are added once they exist. No number in this README is a placeholder dressed up as a result.
+
+---
+
+## The problem
+
+Account takeover is rarely one event. It is a failed-login burst, then a new device, then a payee added, then a transfer. Or it is a "lost my phone" support call, a number change and a password reset. Each detector sees one piece, and none of them shares what it learned. So when the same attacker returns next week with the same infrastructure, everyone starts from zero again.
+
+## The idea
+
+The agents never talk to each other directly. Everything one agent learns reaches the others only through Meko, and only after a human approves it.
+
+```mermaid
+flowchart LR
+    SIM[Simulator<br/>~2,000 events from Postgres] --> SA
+
+    subgraph SA [Signal agents · rules, no LLM]
+        LS[Login Sentinel]
+        DV[Device]
+        TX[Transaction]
+        SC[Support-Channel]
+    end
+
+    SA -- "account risk ≥ 0.6" --> CA[Case Analyst · LLM<br/>ALLOW / STEP_UP / BLOCK]
+    CA -- confirmed cases --> PL[Pattern Librarian · LLM<br/>drafts fingerprints]
+    HU[Human fraud analyst] -- approve / reject --> PL
+
+    subgraph MEKO [Meko · one MCP endpoint]
+        S[(si-signals<br/>risk signals)]
+        P[(si-patterns<br/>draft → promoted fingerprints)]
+        K[(si-playbooks<br/>knowledge base)]
+        O[(si-ops<br/>traces · case files · AMP Postgres)]
+    end
+
+    SA -- write signals --> S
+    P -- pattern check --> SA
+    CA -- search · record --> S & P & K & O
+    PL -- promote --> P
+
+    API[FastAPI + SSE] --> UI[Next.js console]
+    HU --- UI
+```
+
+1. **Simulator.** Replays the event stream in time order at 1x to 500x speed onto an in-process bus.
+2. **Signal agents.** Score each event with fixed rules. Before scoring, each one checks the promoted attacker fingerprints with one `context_search`; a match adds a pattern boost. A score of 0.4 or more is written to Meko as a risk signal.
+3. **Case Analyst.** An account opens a case when its 24-hour risk, `1 − Π(1 − scoreᵢ)`, reaches 0.6. The Case Analyst then retrieves signals, fingerprints and playbooks and makes one LLM call that returns strict JSON. It records its reasoning, plan and case file in Meko.
+4. **Pattern Librarian.** Drafts or updates a fingerprint from confirmed takeovers. A fingerprint needs at least two confirmed cases, or one case plus an attack-IP flag. A human approves it in the UI, and `memory_promote` makes it visible to every agent.
+5. **Night shift.** At the end of each simulated day, the Librarian runs Meko's self-learning loop: it finds weak searches, fills the gap, and verifies that the scores improved.
+
+The LLM only wakes up for accounts that cross the risk threshold. The target is under 1 LLM call per 10 events, which keeps runs inside free-tier limits and makes benchmarks reproducible.
+
+## Screens
+
+| Screen | Path | What it shows |
+|---|---|---|
+| Live Hive | `/` | Events streaming into four lanes; agent badges light up; cases pop in; simulated day and clock; Meko and LLM call counters; pause, resume and stop |
+| Cases | `/cases`, `/cases/[id]` | Verdict card; the **2-minute "Why?" view** (verdict sentence, 3 linked evidence bullets, steps considered, what would change its mind, cost line, technical details); evidence timeline; matched fingerprints; case-file download; Confirm and Dismiss |
+| Approvals | `/patterns` | Draft fingerprints with their source cases; Approve and Reject; promoted list; self-learning before → after scores |
+| Memory Map | `/memory` | Graph of fingerprints, cases and accounts, with returning attackers highlighted |
+| Results | `/results` | Lead time by day, caught-before-takeover, false positives, tokens per decision; baseline vs Meko table |
+
+A **Reveal ground truth** toggle shows the planted campaigns; it is off in the main demo. The UI always shows simulated time, never the wall clock, and every number on screen comes from the API.
+
+## Meko feature map
+
+Every Meko primitive the project uses, and where it lives in the code. ✅ means built and 🚧 means in progress (Phase 2–4).
+
+| Meko primitive | Used for | Where |
+|---|---|---|
+| 4 datapacks (`si-signals`, `si-patterns`, `si-playbooks`, `si-ops`) | Raw signals kept apart from governed patterns, knowledge and ops | 🚧 `meko/` setup script |
+| `memory_add` | Risk signals (score ≥ 0.4); draft fingerprints | 🚧 `agents/` |
+| `context_search` | Pattern check per event (cached per infrastructure per simulated hour); Case Analyst retrieval | 🚧 `agents/` |
+| `memory_update` · `memory_promote` · `memory_delete_by_id` | Merge evidence into a fingerprint · approve → shared · reject | 🚧 `agents/` librarian, called from `POST /patterns/{id}/approve\|reject` ✅ (`api/main.py`, `api/hooks.py`) |
+| Two Meko identities (librarian = owner, field = contributor) | Field agents see a fingerprint only after it is promoted | 🚧 |
+| Knowledge base (`knowledgebase_upload_document`) | Fraud playbooks in `kb/` | 🚧 |
+| Conversations (`conversation_create`, `conversation_add_message`) | Case Analyst reasoning, plan and completed steps on every turn | 🚧 |
+| `track_token_usage` | Token accounting per LLM call, mirrored in Postgres `llm_calls` | 🚧 `llm/` |
+| Artifacts (`artifact_put`, `artifact_get`) | Case file for every non-ALLOW decision | 🚧; today `GET /cases/{id}/artifact` ✅ serves a JSON case file built from Postgres |
+| Self-learning (`selflearning_status`, `_shortfalls`, `_query_log`, `_verify`) | Librarian night shift that closes its own knowledge gaps | 🚧; before/after scores in the `selflearning` table ✅ |
+| `conversation_get` | Plain-English trace, and resuming a killed case without repeating LLM calls | 🚧; `GET /cases/{id}/trace` ✅ falls back to a trace built from Postgres |
+| AMP Postgres | Transactional state (users, events, scores, cases, decisions, runs, metrics) | ✅ `api/db.py`, `alembic/` |
+
+## Data
+
+There is one 5-day stream of **1,954 events for 300 users**, seed 42:
+
+| Layer | Events | Source |
+|---|---|---|
+| Logins | 1,104 | Real rows sampled from the RBA dataset (below), plus campaign logins |
+| Device | 250 | Synthetic: new-device registrations and changes |
+| Transactions | 450 | Synthetic: normal spend per user, plus campaign test charges, payee adds and transfers |
+| Support / account recovery | 150 | Synthetic: password resets, phone and email changes, "lost my phone" tickets |
+
+There are **15 planted campaigns** (`data/campaigns.yaml`):
+
+| Campaign type | Count | Returning attackers |
+|---|---|---|
+| Credential stuffing | 4 | 2 return (Day 3, Day 4) |
+| SIM-swap | 3 | 1 returns (Day 4) |
+| Low-and-slow | 3 | 1 returns (Day 5) |
+| Fraud ring | 3 | 1 returns (Day 3) |
+| Decoy (benign travel) | 2 | Tests false positives |
+
+Returning attackers reuse the same ASN, IP /24, browser family, device fingerprint and timing, against **new victims**. Each attack has one takeover point: the first event where money or the account is lost. "Caught before takeover" means a STEP_UP or BLOCK before that event. Ground truth is hidden from the agents; only the scorer and the reveal toggle can see it.
+
+**Source dataset.** Wiefling, S., Jørgensen, P. R., Thunem, S., Lo Iacono, L. *Login Data Set for Risk-Based Authentication* (v1.0.0), Zenodo, 2022. [doi:10.5281/zenodo.6782156](https://doi.org/10.5281/zenodo.6782156), licensed [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). It accompanies *Pump Up Password Security! Evaluating and Enhancing Risk-Based Authentication on a Real-World Large-Scale Online Service*, ACM TOPS ([doi:10.1145/3546069](https://doi.org/10.1145/3546069)).
+
+The RBA dataset is **synthesized**, not raw logs: its authors generated it to match the statistics of 33M+ logins at a Norwegian SSO service. IPs, user agents, timestamps and round-trip times are artificial. No real person's data is used anywhere in this project.
+
+## Benchmark
+
+We run the same 6 agents on the same events **with and without Meko**, 10 seeds each.
+
+| | Baseline | Meko |
+|---|---|---|
+| Agents, rules, model, prompts | identical | identical |
+| Context for the Case Analyst | full raw history and full playbook text in the prompt | `context_search` results only (6,000-token cap) |
+| Cross-agent learning | none | promoted fingerprints via `si-patterns` |
+| Pattern boost | off | on |
+
+Every call uses the same model, Groq `llama-3.3-70b-versatile` at temperature 0. A run that falls back to another provider is invalid and is rerun. Benchmark runs use local Meko.
+
+**Metrics**
+- Caught before takeover.
+- Lead time, the number of events between the first STEP_UP or BLOCK and the takeover. Lead time on the 5 returning attackers is the headline number.
+- False positive rate.
+- Decision quality: agreement with ground truth, plus explanation quality judged by Mistral Large (a different model family).
+- Tokens per decision, LLM calls per 100 events, and p50/p95 latency.
+
+Full protocol: [docs/methodology.md](docs/methodology.md). Internals: [docs/architecture.md](docs/architecture.md).
+
+**Results:** _pending Phase 5 (Dec 18–24)._ They will be reported as mean ± std across the 10 seeds, from `bench/results/summary.csv`, which the Results screen also reads.
+
+Reproduce:
+
+```sh
+uv run python -m bench.score --run-id <run_id>   # metrics for one run
+uv run python -m bench.export                    # -> bench/results/summary.csv, runs.csv
+uv run python -m bench.run_e2e --gate            # Phase 2 go/no-go gate on a full 5-day run
+```
+
+## Explain-a-decision study
+
+_Pending Phase 4._ Three people who have never seen the app will each explain one decision from the "Why?" view. Each must get it right in under 2 minutes; times and notes will be recorded here.
+
+## Run it locally
+
+Requirements:
+- Python 3.12 with [uv](https://docs.astral.sh/uv/), Node 22 or newer with pnpm, and Postgres 16 or newer.
+- [Meko](https://docs.mekodata.ai/quick-start/) running locally on Apple Silicon or Linux, or a Meko Cloud account.
+
+```sh
+git clone https://github.com/why-aditi/Skill-Issue.git && cd Skill-Issue
+cp .env.example .env            # fill in keys; see the comments in the file
+make setup                      # deps (uv + pnpm), data (seed 42), DB create + migrate + load
+make api                        # FastAPI on :8000
+make web                        # Next.js on :3000 (second terminal)
+```
+
+Open http://localhost:3000 and press **Start run**.
+
+`make data` reads the RBA CSV from `RBA_CSV_PATH`, by default `data/raw/rba-dataset.csv`. Download it from [Zenodo](https://zenodo.org/records/6782156) (1.1 GB zip, 9 GB unzipped); sampling streams it in about 4 minutes. If the CSV is missing, the script falls back to an RBA-shaped synthetic sample, so everything still runs.
+
+Local Meko install (Apple Silicon, macOS 14 or newer):
+
+```sh
+curl -fsSL https://mekodata.ai/install.sh | sh
+meko status        # wait for "Context engine ready"; MCP is at http://127.0.0.1:7777/mcp
+```
+
+| Command | Does |
+|---|---|
+| `make setup` | `install` + `data` + `load` in one go |
+| `make test` | pytest (unit, API, simulator, bench). The full 5-day e2e test skips until the agent pipeline is wired |
+| `make lint` | ruff + mypy (strict on `agents/`, `meko/`, `bench/`) |
+| `make e2e` | Playwright UI tests (mocked API; run `pnpm build` in `web/` first) |
+| `make smoke` | Postgres connect + API `/health` |
+
+`NEXT_PUBLIC_API_URL` and `NEXT_PUBLIC_DEMO_TOKEN` are read when the web app is **built**, so set them before `pnpm build`.
+
+## API
+
+FastAPI, typed with Pydantic (`api/schemas.py`). Write endpoints need the `X-Demo-Token` header.
+
+| Method | Path | Does |
+|---|---|---|
+| POST | `/runs` | Start a run: `{mode: meko\|baseline, seed, speed, demo}` |
+| POST | `/runs/{id}/pause` · `/resume` · `/stop` | Control the simulator |
+| GET | `/runs/{id}` | Status, progress, counters |
+| GET | `/runs/{id}/stream` | SSE: `event`, `event_scored`, `signal_written`, `case_opened`, `decision`, `pattern_drafted`, `pattern_promoted`, `selflearn_result`, `day_end`, `run_end` |
+| GET | `/cases` · `/cases/{id}` · `/cases/{id}/trace` · `/cases/{id}/artifact` | Case list, detail, plain-English trace, case file |
+| POST | `/cases/{id}/confirm` · `/dismiss` · `/resume` | Analyst verdict; resume a killed workflow |
+| GET / POST | `/patterns` · `/patterns/{id}/approve` · `/reject` | Approval queue |
+| GET | `/metrics` · `/bench/summary` · `/selflearning` · `/health` | Dashboard data and status |
+
+## Repo layout
+
+```
+agents/   LangGraph agents, scoring rules, prompts
+meko/     typed Meko client (MCP), call logging, quota meter
+llm/      LiteLLM router (Groq → Mistral → GitHub Models), disk cache
+data/     RBA sampling, synthetic layers, campaign specs, loader
+sim/      event bus + replayer
+api/      FastAPI app, Postgres models, response contract, agent hooks
+web/      Next.js console
+bench/    metrics, baseline vs Meko export, e2e gate
+kb/       fraud playbooks uploaded to the Meko knowledge base
+tests/    pytest; Playwright tests live in web/tests/
+docs/     architecture.md, methodology.md, build spec and phases
+```
+
+## Limits
+
+- **Synthetic data.** The data is synthesized logins plus synthetic device, transaction and support layers, with 15 planted campaigns. That is good for a controlled comparison, but it is not proof of production performance.
+- **Small scale.** There are only 5 returning attackers, so the headline lead-time number has wide error bars.
+- **One model family.** Every decision uses Llama 3.3 70B on Groq's free tier.
+- **Thin baselines.** Sampled users average about 6 logins of history, so behavioural baselines, such as usual login hours, are thin.
+
+## Team
+
+- **Aditi** ([@why-aditi](https://github.com/why-aditi)): agents, Meko integration, benchmark.
+- **Keshav** ([@keshav1441](https://github.com/keshav1441)): data pipeline, backend, frontend, hosting.
