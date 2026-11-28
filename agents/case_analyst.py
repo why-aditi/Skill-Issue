@@ -47,6 +47,11 @@ from llm.models import LLMClient, LLMError, LLMOutputError
 from meko.client import MekoClient, MekoError
 from meko.models import Conversation, band, datapack
 
+
+def is_users_signal(text: str, user_id: str) -> bool:
+    """Exact `user=<id>` field match in a §6 signal line (so u_12 never picks up u_123's signals)."""
+    return re.search(rf"(?:^|\|)\s*user={re.escape(user_id)}\s*(?:\||$)", text) is not None
+
 log = logging.getLogger(__name__)
 
 Step = Literal["gather", "retrieve", "decide", "fallback", "record"]
@@ -414,7 +419,7 @@ def build_case_analyst(
                 signals = [
                     Evidence(id=h.id, kind="signal", text=h.text, score=_risk(h.text))
                     for h in res.hits
-                    if f"user={case.user_id}" in h.text
+                    if is_users_signal(h.text, case.user_id)
                 ]
                 if not signals and ctx and ctx.prior_signals:
                     signals = [

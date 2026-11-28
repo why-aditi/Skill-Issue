@@ -139,7 +139,7 @@ async def _fill_playbook(query: str, run_id: str, *, meko: MekoClient, llm: LLMC
     if not lines:
         return False
     if not lines[0].startswith("#"):
-        lines.insert(0, f"## {query[:80]}")
+        lines.insert(0, "## Additional guidance (self-learning)")
     section = "\n".join(lines)  # one block, so the section is retrieved as one passage
     if section in docs[name]:
         return False

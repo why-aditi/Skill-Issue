@@ -41,7 +41,7 @@ def scorer(messages: Any, purpose: str) -> dict[str, Any]:
 
 def test_rubric_names_every_criterion() -> None:
     assert all(c in bj.RUBRIC for c in bj.CRITERIA) and "json" in bj.RUBRIC
-    assert bj.JUDGE_MODEL == TIERS["large"][0] and bj.JUDGE_MODEL[0] == "mistral"
+    assert bj.JUDGE_MODEL == TIERS["large"][0] != TIERS["default"][0]  # judge != decider
 
 
 def test_load_and_sample_are_deterministic(tmp_path: Path) -> None:

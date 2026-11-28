@@ -244,3 +244,11 @@ async def test_baseline_truncates_oldest_first_and_flags(monkeypatch: pytest.Mon
     prompt = llm.calls[0]["messages"][1]["content"]
     assert "truncated" in prompt and "[ev_1]" not in prompt and "[ev_3]" in prompt  # oldest dropped
     assert rec.meko_conversation_id is None
+
+
+def test_signal_filter_matches_exact_user_only() -> None:
+    from agents.case_analyst import is_users_signal
+
+    assert is_users_signal("RISK SIGNAL | user=u_12 | agent=device", "u_12")
+    assert not is_users_signal("RISK SIGNAL | user=u_123 | agent=device", "u_12")
+    assert not is_users_signal("RISK SIGNAL | user=u_1 | agent=device", "u_12")

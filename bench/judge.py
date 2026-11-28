@@ -1,5 +1,5 @@
-"""Explanation judge (spec §11 "Decision quality": LLM-judge score 1-5, judge = Mistral Large, a
-different model family from the Llama 3.3 decider, on a fixed rubric).
+"""Explanation judge (spec §11 "Decision quality": LLM-judge score 1-5, judge = the "large" tier's
+first model, a different family from the "default" decider, on a fixed rubric).
 
     uv run python -m bench.judge                 # 30 decisions per condition, sample seed 0
     uv run python -m bench.judge --n 30 --sample-seed 0 --conditions baseline,meko
@@ -13,8 +13,8 @@ bench/results/judge_summary.csv (mean/std per criterion per condition).
 The judge sees the same evidence the decider saw (the prompt's non-system messages, clipped to
 EVIDENCE_MAX_CHARS) and the decision JSON; it never sees ground truth (agreement with ground truth is
 the separate `decision_agreement` metric). Router: allow_fallback=False and model_tier "large", so
-every score comes from the large tier's first-choice Mistral model or the call fails; answers from
-anything else are dropped and counted.
+every score comes from the large tier's first-choice model or the call fails; answers from anything
+else are dropped and counted.
 """
 
 from __future__ import annotations
@@ -35,7 +35,7 @@ from bench.run import BENCH_CACHE_DIR, CONDITIONS, load_record
 from llm import TIERS, LLMError
 from llm.router import LLMRouter
 
-JUDGE_MODEL: tuple[str, str] = TIERS["large"][0]  # the large tier's first choice (Mistral)
+JUDGE_MODEL: tuple[str, str] = TIERS["large"][0]  # the large tier's first choice
 CRITERIA = ("correct_vs_evidence", "cites_evidence", "plain_english", "actionable")
 EVIDENCE_MAX_CHARS = 24_000
 
@@ -196,7 +196,7 @@ async def judge_all(
 
 
 def main() -> None:
-    ap = argparse.ArgumentParser(description="Mistral Large explanation judge over bench decisions.")
+    ap = argparse.ArgumentParser(description="LLM explanation judge over bench decisions.")
     ap.add_argument("--n", type=int, default=30, help="decisions per condition")
     ap.add_argument("--sample-seed", type=int, default=0)
     ap.add_argument("--conditions", default="baseline,meko")
