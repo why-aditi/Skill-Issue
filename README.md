@@ -210,7 +210,7 @@ FastAPI, typed with Pydantic (`api/schemas.py`). Write endpoints need the `X-Dem
 ```
 agents/   LangGraph agents, scoring rules, prompts
 meko/     typed Meko client (MCP), call logging, quota meter
-llm/      LiteLLM router (Groq → Mistral → GitHub Models), disk cache
+llm/      LiteLLM router (Groq → Mistral → Groq Qwen), disk cache
 data/     RBA sampling, synthetic layers, campaign specs, loader
 sim/      event bus + replayer
 api/      FastAPI app, Postgres models, response contract, agent hooks

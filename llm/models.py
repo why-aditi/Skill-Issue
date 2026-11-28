@@ -8,9 +8,10 @@ from typing import Any, Literal, Protocol
 from pydantic import BaseModel
 
 Messages = list[dict[str, str]]
-# default: Groq llama-3.3-70b (Case Analyst, Librarian, every benchmark call)
-# large:   mistral-large (fingerprint drafting, benchmark explanation judge)
-# dev:     Groq llama-3.1-8b-instant (prompt iteration, higher daily cap)
+# default: Groq gpt-oss-120b (Case Analyst, Librarian, every benchmark call)
+# large:   mistral-medium-2604 (fingerprint drafting, benchmark explanation judge)
+# dev:     Groq gpt-oss-20b (prompt iteration)
+# Pinned per docs/architecture.md "LLM models (pinned)"; Groq dropped Llama, Mistral has no large.
 ModelTier = Literal["default", "large", "dev"]
 
 

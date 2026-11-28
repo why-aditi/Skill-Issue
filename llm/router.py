@@ -1,4 +1,4 @@
-"""The one LLM entry point (spec §8): Groq -> Mistral -> GitHub Models, disk cache, token buckets.
+"""The one LLM entry point (spec §8): Groq -> Mistral -> Groq Qwen, disk cache, token buckets.
 
 Rules implemented here:
 - Keys are rotated within a provider before switching provider (GROQ_API_KEY, then GROQ_API_KEY_2).
@@ -47,16 +47,16 @@ DEFAULT_CACHE_DIR = Path(__file__).parent / ".cache"
 # Fallback chain per tier as (provider, litellm model). Exact versions pinned, never "-latest".
 TIERS: dict[ModelTier, list[tuple[str, str]]] = {
     "default": [
-        ("groq", "groq/llama-3.3-70b-versatile"),
-        ("mistral", "mistral/mistral-small-2503"),
-        ("github", "github/Llama-3.3-70B-Instruct"),
+        ("groq", "groq/openai/gpt-oss-120b"),
+        ("mistral", "mistral/mistral-small-2603"),
+        ("groq", "groq/qwen/qwen3.8-27b"),  # own per-model Groq quota
     ],
     "large": [
-        ("mistral", "mistral/mistral-large-2411"),
-        ("groq", "groq/llama-3.3-70b-versatile"),
-        ("github", "github/Llama-3.3-70B-Instruct"),
+        ("mistral", "mistral/mistral-medium-2604"),
+        ("groq", "groq/openai/gpt-oss-120b"),
+        ("groq", "groq/qwen/qwen3.8-27b"),
     ],
-    "dev": [("groq", "groq/llama-3.1-8b-instant")],
+    "dev": [("groq", "groq/openai/gpt-oss-20b")],
 }
 
 
@@ -131,7 +131,6 @@ class LLMRouter:
         providers = [
             Provider("groq", _env_keys("GROQ_API_KEY", "GROQ_API_KEY_2")),
             Provider("mistral", _env_keys("MISTRAL_API_KEY")),
-            Provider("github", _env_keys("GITHUB_MODELS_TOKEN")),
         ]
         if cache_only is None:
             cache_only = os.getenv("DEMO_MODE", "false").strip().lower() in {"1", "true", "yes"}

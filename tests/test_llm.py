@@ -52,8 +52,8 @@ class FakeCompletion:
         return resp(item)
 
 
-GROQ = "groq/llama-3.3-70b-versatile"
-MISTRAL = "mistral/mistral-small-2503"
+GROQ = "groq/openai/gpt-oss-120b"
+MISTRAL = "mistral/mistral-small-2603"
 
 
 def make_router(tmp_path: Path, **kw: Any) -> tuple[LLMRouter, MemoryCallLogger]:
@@ -224,7 +224,6 @@ def test_from_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("GROQ_API_KEY", "a")
     monkeypatch.setenv("GROQ_API_KEY_2", "b")
     monkeypatch.setenv("MISTRAL_API_KEY", "")
-    monkeypatch.setenv("GITHUB_MODELS_TOKEN", "c")
     monkeypatch.setenv("DEMO_MODE", "true")
     router = LLMRouter.from_env(cache_dir=tmp_path, logger=MemoryCallLogger())
     assert router.providers["groq"].keys == ["a", "b"]
