@@ -17,7 +17,16 @@ from sqlalchemy.orm import Session
 import api.main
 from alembic import command
 from api import db
-from api.schemas import BenchSummary, CaseDetail, CaseSummary, CaseTrace, Health, PatternOut, RunStatus
+from api.schemas import (
+    SSE_PAYLOADS,
+    BenchSummary,
+    CaseDetail,
+    CaseSummary,
+    CaseTrace,
+    Health,
+    PatternOut,
+    RunStatus,
+)
 
 ROOT = Path(__file__).resolve().parent.parent
 TEST_DB = "skill_issue_test"
@@ -59,7 +68,7 @@ def seed(s: Session) -> None:
         [
             db.ScoreRow(
                 event_id="ev_1",
-                agent="login",
+                agent="login_sentinel",
                 run_id="r_fix",
                 base_score=0.6,
                 pattern_boost=0.1,
@@ -78,7 +87,7 @@ def seed(s: Session) -> None:
             ),
             db.ScoreRow(
                 event_id="ev_4",
-                agent="login",
+                agent="login_sentinel",
                 run_id="r_fix",
                 base_score=0.2,
                 final_score=0.2,
@@ -207,14 +216,17 @@ def test_health(client: TestClient) -> None:
 
 def test_cases_list(client: TestClient) -> None:
     rows = [CaseSummary.model_validate(r) for r in client.get("/cases", params={"run_id": "r_fix"}).json()]
-    assert [(r.case_id, r.day, r.action) for r in rows] == [("c_1", 1, "STEP_UP"), ("c_2", 2, None)]
+    assert [(r.case_id, r.day, r.action, r.matched_pattern_ids) for r in rows] == [
+        ("c_1", 1, "STEP_UP", ["p_1"]),
+        ("c_2", 2, None, []),
+    ]
     assert [r["case_id"] for r in client.get("/cases", params={"status": "open"}).json()] == ["c_2"]
 
 
 def test_case_detail(client: TestClient) -> None:
     d = CaseDetail.model_validate(client.get("/cases/c_1").json())
     assert [e.event_id for e in d.events] == ["ev_1", "ev_2"]
-    assert all(not e.truth.is_attack for e in d.events) and d.takeover_lead_events is None
+    assert all(e.truth is None for e in d.events) and d.takeover_lead_events is None
     assert [s.event_id for s in d.signals] == ["ev_1", "ev_2"]
     assert [p.pattern_id for p in d.matched_patterns] == ["p_1"] and d.matched_patterns[0].used_by_agents == 1
     assert d.decision and d.decision.action == "STEP_UP" and d.profile and d.profile.home_country == "IN"
@@ -287,6 +299,8 @@ def test_run_stream_order(client: TestClient) -> None:
         ("run_end", None),
     ]
     assert all("truth" not in d for _, d in msgs)
+    for n, d in msgs:
+        SSE_PAYLOADS[n].model_validate(d)  # stream frames match the typed SSE contract
     revealed = sse(client, f"/runs/{run.run_id}/stream?reveal=1")
     assert revealed[2][1]["truth"]["is_takeover_point"] is True
     st = RunStatus.model_validate(client.get(f"/runs/{run.run_id}").json())

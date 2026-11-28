@@ -8,13 +8,32 @@ test("Live Hive: lanes fill from SSE, agents light up, counters move", async ({ 
   await expect(page.getByTestId("lane-login")).toContainText("u_4821");
   await expect(page.getByTestId("lane-support")).toContainText("u_2001");
   await expect(page.getByTestId("lane-login")).toContainText("0.82");
-  await expect(page.getByTestId("agent-Login Sentinel")).not.toHaveAttribute("data-fired", "0");
-  await expect(page.getByTestId("agent-Case Analyst")).not.toHaveAttribute("data-fired", "0");
+  await expect(page.getByTestId("agent-login_sentinel")).not.toHaveAttribute("data-fired", "0");
+  await expect(page.getByTestId("agent-case_analyst")).not.toHaveAttribute("data-fired", "0");
   await expect(page.getByTestId("counter-events")).toHaveText("12");
   await expect(page.getByTestId("counter-events")).toHaveText("24");
   await expect(page.getByTestId("counter-meko_calls")).toHaveText("7");
   await expect(page.getByTestId("day-counter")).toHaveText("Day 1");
   await expect(page.getByRole("link", { name: /case_1/ })).toContainText("STEP_UP");
+});
+
+test("Live Hive: pause / resume / stop follow run state", async ({ page }) => {
+  await page.goto("/");
+  const btn = (name: string) => page.getByRole("button", { name, exact: true });
+  for (const n of ["Pause", "Resume", "Stop"]) await expect(btn(n)).toBeDisabled();
+  await btn("Start run").click();
+  await expect(btn("Pause")).toBeEnabled();
+  await expect(btn("Resume")).toBeDisabled();
+  await btn("Pause").click();
+  await expect(page.getByText(/· paused ·/)).toBeVisible();
+  await expect(btn("Pause")).toBeDisabled();
+  await expect(btn("Start run")).toBeDisabled();
+  await btn("Resume").click();
+  await expect(btn("Pause")).toBeEnabled();
+  await btn("Stop").click();
+  await expect(page.getByText(/· stopped ·/)).toBeVisible();
+  for (const n of ["Pause", "Resume", "Stop"]) await expect(btn(n)).toBeDisabled();
+  await expect(btn("Start run")).toBeEnabled();
 });
 
 test("Case screen: verdict, 3 evidence bullets, Why panel, lead", async ({ page }) => {

@@ -14,7 +14,15 @@ def pipeline(run_id: str, mode: str, bus: EventBus) -> OnEvent | None:
     """Return the per-event coroutine for this run (signal agents -> case opening -> Case Analyst).
     It is awaited for each replayed event before the next one; publish `event_scored`,
     `signal_written`, `case_opened`, `decision`, ... on `bus` and write scores/cases/decisions rows.
-    Nightly Librarian work can watch the bus for `day_end`."""
+    Nightly Librarian work can watch the bus for `day_end`.
+
+    Payload contract: publish `bus.publish(name, Model(...).model_dump(mode="json"))` with the model
+    from `api.schemas.SSE_PAYLOADS` (the web parses these exact shapes):
+      event_scored -> ScoreOut          signal_written -> SignalWritten   case_opened -> CaseSummary
+      decision -> DecisionEvent         pattern_drafted / pattern_promoted -> PatternOut
+      selflearn_result -> SelfLearnOut  (`event`, `day_end`, `run_end` are published by the replayer)
+    `agent` fields must be an `AgentName` (login_sentinel, device, transaction, support_channel,
+    case_analyst, librarian); use the same names in scores.agent rows (ScoreOut validates them)."""
     return None
 
 

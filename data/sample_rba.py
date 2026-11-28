@@ -23,6 +23,7 @@ from data.schema import UserProfile
 
 SEED = 42
 N_USERS, N_ATO_USERS = 300, 30
+MIN_LOGINS = 30  # normal users need ~a login a day for a 30-day baseline
 REPLAY_TARGET = 1000  # + ~95 campaign logins from synthesize.py ≈ 1,100
 DAY1 = datetime(2026, 1, 1, tzinfo=UTC)
 OUT_DIR = Path("data/out")
@@ -70,20 +71,17 @@ def _normalize(r: Row) -> dict[str, Any]:
 
 
 def _select_users(rows: Rows, rng: random.Random) -> set[str]:
-    """Pass 1: every takeover user + a reservoir of row-weighted normal users (favours active users)."""
+    """Pass 1: every takeover user + random normal users with enough logins for a real baseline.
+    Most RBA users log in once or twice, so uniform sampling gives empty profiles."""
     ato: set[str] = set()
-    reservoir: list[str] = []
-    for i, r in enumerate(rows()):
-        uid = r["User ID"]
+    counts: Counter[str] = Counter()
+    for r in rows():
+        counts[r["User ID"]] += 1
         if _truthy(r["Is Account Takeover"]):
-            ato.add(uid)
-        elif len(reservoir) < 20_000:
-            reservoir.append(uid)
-        elif (j := rng.randrange(i + 1)) < 20_000:
-            reservoir[j] = uid
+            ato.add(r["User ID"])
     picked_ato = set(rng.sample(sorted(ato), min(N_ATO_USERS, len(ato))))
-    normals = sorted(set(reservoir) - ato)
-    return picked_ato | set(rng.sample(normals, min(N_USERS - len(picked_ato), len(normals))))
+    active = sorted(u for u, c in counts.items() if c >= MIN_LOGINS and u not in ato)
+    return picked_ato | set(rng.sample(active, min(N_USERS - len(picked_ato), len(active))))
 
 
 def _synthetic_rows(rng: random.Random) -> list[Row]:
