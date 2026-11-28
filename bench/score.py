@@ -101,7 +101,7 @@ def percentile(values: list[int], p: float) -> float:
 def band(q: float | None) -> str:
     if q is None:
         return "none"
-    return "high" if q >= 0.7 else "medium" if q >= 0.4 else "low"
+    return "high" if q >= 0.75 else "medium" if q >= 0.50 else "low"  # spec §7 match bands
 
 
 def compute_metrics(
