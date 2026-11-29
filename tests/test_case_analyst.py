@@ -292,3 +292,22 @@ async def test_slow_meko_search_hits_deadline(monkeypatch: pytest.MonkeyPatch) -
     monkeypatch.setattr(meko, "context_search", hang)
     rec = await run(FakeLLM([BLOCK]), meko)
     assert rec.decision.action == "STEP_UP"  # no evidence reached the analyst, so BLOCK is not allowed
+
+
+async def test_promoted_fingerprint_found_without_search(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Live Meko never returns promoted memories from context_search: the analyst still sees the promoted
+    fingerprint (listed and matched on the login's infra, 3/3 fields -> High), so BLOCK stays allowed."""
+    meko, logger = await seeded()
+    real = meko.context_search
+
+    async def no_promoted(query: str, packs: list[str], **kw: Any) -> Any:
+        res = await real(query, packs, **kw)
+        return res.model_copy(update={"hits": [h for h in res.hits if "fp_cs02" not in h.text]})
+
+    monkeypatch.setattr(meko, "context_search", no_promoted)
+    llm = FakeLLM([BLOCK])
+    rec = await run(llm, meko)
+    prompt = "\n".join(m["content"] for m in llm.calls[0]["messages"])
+    assert "fp_cs02" in prompt and "status=promoted" in prompt
+    assert rec.decision.action == "BLOCK"  # promoted High-band fingerprint -> policy allows BLOCK
+    assert "memory_get_all" in tools(logger)

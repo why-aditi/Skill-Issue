@@ -1,9 +1,10 @@
 """Case Analyst (LLM, decides) - spec §7.5. LangGraph: gather -> retrieve -> decide -> record.
 
 - gather: user profile + recent events (ProfileStore; 48 h in Meko mode, the whole history in baseline).
-- retrieve: Meko mode -> context_search si-signals for the account, then one context_search over
-  si-patterns + si-playbooks with a query built from the top 3 features (+ the latest login's
-  infrastructure). Baseline mode -> no Meko search: every prior signal and the full kb/ text (§11).
+- retrieve: Meko mode -> context_search si-signals for the account, si-patterns (drafts, by the latest
+  login's infra) and si-playbooks (top 3 features), plus the promoted fingerprint list matched locally
+  on that infra (Meko search never returns promoted memories).
+  Baseline mode -> no Meko search: every prior signal and the full kb/ text (§11).
 - decide: ONE `llm.complete(json_mode=True, schema=CaseDecision)` (the router does the one repair
   retry). Invalid output / LLM down -> `fallback` forces STEP_UP with llm_error (never ALLOW).
 - record: track_token_usage, artifact_put of the case file for non-ALLOW, optional decisions row.
@@ -498,10 +499,25 @@ def build_case_analyst(
                         )
                     elif h.datapack == datapack("playbooks") and len(playbooks) < ca.playbook_excerpts:
                         playbooks.append(Evidence(id=h.id, kind="playbook", text=h.text, score=h.score))
+                # Promoted fingerprints never come back from context_search (live Meko, Nov 2026):
+                # list them and match the latest login's infra locally, as the signal agents do.
+                from agents.pipeline import infra_of, match_fingerprints, promoted_fingerprints
+
+                login = next((e for e in reversed(events) if e.type == "login"), None)
+                login = login or (events[-1] if events else None)
+                listing = promoted_fingerprints(meko, datapack("patterns"))
+                fps = await asyncio.wait_for(listing, SEARCH_DEADLINE_S)
+                found = match_fingerprints(fps, infra_of(login) if login is not None else {})
+                ids = {f.pattern_id for f, _ in found}
+                patterns = [p for p in patterns if p.id not in ids] + [
+                    Evidence(id=f.pattern_id, kind="fingerprint", text=f.text, score=q, band=band(q),
+                             promoted=True)
+                    for f, q in found[:PATTERN_PLAYBOOK_LIMIT]
+                ]
             except (MekoError, TimeoutError) as exc:
                 log.warning("case %s: retrieval failed: %s", case.case_id, exc or type(exc).__name__)
                 error = True
-            how = f"{searches} context_search call(s) (si-signals; si-patterns; si-playbooks)"
+            how = f"{searches} context_search call(s) (si-signals; si-patterns; si-playbooks) + promoted list"
         else:
             how = "no Meko client: no retrieval"
         out = {
