@@ -152,15 +152,25 @@ async def _fill_playbook(query: str, run_id: str, *, meko: MekoClient, llm: LLMC
 async def _shortfalls(meko: MekoClient, cfg: AgentsConfig) -> list[Gap]:
     """Weak searches from the add_context to-dos, one per distinct query. Raises MekoToolError when
     the selflearning tools are unavailable."""
-    gaps: dict[str, Gap] = {}
+    found: dict[str, tuple[float, dict[str, str]]] = {}  # query -> (best score, datapack -> log_id)
     for dp in (datapack("patterns"), datapack("playbooks")):
         status = await meko.selflearning_status(dp, last=1)
         if not any(t.kind == "add_context" for t in status.todos):
             continue
         weak = await meko.selflearning_shortfalls(dp, threshold=cfg.librarian.weak_search_max_score)
         for e in weak.entries:
-            gaps.setdefault(e.query, Gap(e.query, list(e.datapacks), e.best_score or 0.0, e.log_id))
-    return list(gaps.values())
+            # Meko logs a search once per datapack: merge one query's datapacks back into one gap.
+            best, ids = found.setdefault(e.query, (0.0, {}))
+            found[e.query] = (max(best, e.best_score or 0.0), ids)
+            ids.update(dict.fromkeys(e.datapacks, e.log_id))
+    gaps = []
+    for q, (best, ids) in found.items():
+        packs = list(ids)
+        # Verify on the datapack the fill lands in (the replay runs on one datapack).
+        kind = classify_gap(q, packs)
+        target = datapack("patterns") if kind == "fingerprint" else datapack("playbooks")
+        gaps.append(Gap(q, packs, best, ids.get(target) or next(iter(ids.values()))))
+    return gaps
 
 
 def _default_probes(repo: LibrarianRepo, store: ProfileStore, run_id: str, cfg: AgentsConfig) -> list[Gap]:

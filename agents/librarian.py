@@ -329,8 +329,12 @@ async def on_confirmed_case(
     for mem in found.memories:
         if mem.metadata.get("kind") != "fingerprint" or "draft" not in mem.metadata:
             continue
-        old = FingerprintDraft.model_validate(mem.metadata["draft"])
-        variants: dict[str, list[Any]] = {k: list(v) for k, v in mem.metadata.get("variants", {}).items()}
+        # Meko keeps a memory's metadata as first written (memory_update replaces the text only), so the
+        # current draft + variants come from the patterns row; the memory metadata is the fallback.
+        prev = repo.get_pattern(str(mem.metadata.get("pattern_id", "")))
+        src = prev.features if prev is not None and "draft" in prev.features else mem.metadata
+        old = FingerprintDraft.model_validate(src["draft"])
+        variants: dict[str, list[Any]] = {k: list(v) for k, v in src.get("variants", {}).items()}
         if _overlaps(old, variants, infra):
             return await _merge(c, mem, old, variants, infra, attack_ip, auto_at, cfg, meko, repo, bus)
 
@@ -409,7 +413,7 @@ async def _merge(
     )
     text = _memory_text(d, variants)
     dump = d.model_dump(mode="json")
-    await meko.memory_update(mem.memory_id, text=text, metadata={"draft": dump, "variants": variants})
+    await meko.memory_update(mem.memory_id, text)  # draft + variants persist on the patterns row below
 
     row = repo.get_pattern(d.pattern_id) or PatternOut(
         pattern_id=d.pattern_id,
@@ -489,7 +493,16 @@ async def reject(
         try:
             await meko.memory_delete_by_id(mem_id)
         except MekoToolError as exc:  # already deleted: reject is idempotent
-            log.info("reject %s: %s", pattern_id, exc)
+            if "memory_is_promoted" in str(exc):  # Meko cannot delete promoted memories over MCP
+                log.warning(
+                    "reject %s: fingerprint %s is promoted and stays shared in Meko until removed in the "
+                    "Cloud UI (Learnings tab): %s",
+                    pattern_id,
+                    mem_id,
+                    exc,
+                )
+            else:
+                log.info("reject %s: %s", pattern_id, exc)
     if row is not None:
         repo.save_pattern(
             row.model_copy(

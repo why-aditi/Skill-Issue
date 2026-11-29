@@ -11,7 +11,7 @@ from meko.models import Identity
 
 QuotaKind = Literal["retrievals", "conversation_writes"]
 RETRIEVAL_TOOLS = frozenset({"context_search", "memory_search"})
-CONVERSATION_WRITE_TOOLS = frozenset({"conversation_create", "conversation_add_message"})
+CONVERSATION_WRITE_TOOLS = frozenset({"conversation_add_message"})  # Meko: conversation_create is free
 RETRIEVALS_PER_MONTH = 10_000
 CONVERSATION_WRITES_PER_MONTH = 1_000
 RUN_BUDGET_FRACTION = 0.8  # refuse a Cloud run that would use more than 80% of what is left

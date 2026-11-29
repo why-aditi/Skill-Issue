@@ -28,10 +28,10 @@ class MekoPort(Protocol):
         """(text: str, datapack: str, metadata: dict) -> memory id."""
 
     async def memory_update(self, *args: Any, **kwargs: Any) -> Any:
-        """(memory_id: str, text: str) -> None."""
+        """(memory_id: str, text: str) -> None. Text only: Meko memory metadata is immutable."""
 
     async def memory_promote(self, *args: Any, **kwargs: Any) -> Any:
-        """(memory_id: str) -> None. Makes a draft fingerprint visible to the field identity."""
+        """(memory_id: str) -> None. Moves a draft fingerprint into shared knowledge (one-way)."""
 
     async def memory_delete_by_id(self, *args: Any, **kwargs: Any) -> Any:
         """(memory_id: str) -> None. On pattern reject."""
@@ -40,16 +40,16 @@ class MekoPort(Protocol):
         """(datapack: str, metadata: dict) -> conversation id."""
 
     async def conversation_add_message(self, *args: Any, **kwargs: Any) -> Any:
-        """(conversation_id: str, input, output, reasoning, plan, metadata) -> None."""
+        """(conversation_id: str, input: str, output: str, reasoning, plan, metadata) -> None."""
 
     async def conversation_get(self, *args: Any, **kwargs: Any) -> Any:
         """(conversation_id: str) -> turns (resume reads plan + completed steps)."""
 
     async def artifact_put(self, *args: Any, **kwargs: Any) -> Any:
-        """(content, datapack: str, metadata: dict) -> artifact hash. Case file for non-ALLOW."""
+        """(datapack: str, name: str, content) -> artifact hash. Case file for non-ALLOW."""
 
     async def track_token_usage(self, *args: Any, **kwargs: Any) -> Any:
-        """(conversation_id: str, prompt_tokens: int, completion_tokens: int, model: str) -> None."""
+        """(model: str, input_tokens: int, output_tokens: int, conversation_id=, name=) -> None."""
 
 
 class LLMResultLike(Protocol):

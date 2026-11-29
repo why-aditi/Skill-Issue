@@ -182,7 +182,9 @@ class Pipeline:
             b = band(h.score)
             if h.source != "memory" or b == "none":
                 continue
-            pid = str(h.metadata.get("pattern_id") or h.id)
+            # A promoted memory loses its metadata on Meko: fall back to the id in the fingerprint text.
+            fp = case_analyst._FP_ID.search(h.text)
+            pid = str(h.metadata.get("pattern_id") or (fp.group(1) if fp else h.id))
             q = min(1.0, h.score)
             hits.append(PatternHit(pattern_id=pid, meko_memory_id=h.id, match_quality=q, band=b))
         self.pattern_cache[key] = hits

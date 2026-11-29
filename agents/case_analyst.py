@@ -406,7 +406,7 @@ def build_case_analyst(
         try:
             await m.conversation_add_message(
                 conv,
-                "assistant",
+                f"step: {step}",  # Meko turns are input/output pairs; the step name is the "input"
                 content,
                 reasoning=reasoning,
                 plan="Plan: " + " -> ".join(STEPS) + ". Next: " + (" -> ".join(nxt) or "done"),
@@ -643,15 +643,14 @@ def build_case_analyst(
                         state["llm_model"] or "",
                         rec.tokens_in,
                         rec.tokens_out,
-                        conversation_id=conv,
-                        metadata={"case_id": case.case_id, "run_id": rec.run_id, "agent": "case_analyst"},
+                        conversation_id=conv,  # the case conversation carries case_id / run_id
+                        name="case_analyst LLM Response",
                     )
                 if decision.action != "ALLOW":
                     ref = await m.artifact_put(
                         datapack("ops"),
                         f"case-{case.case_id}.json",
-                        json.dumps(render_case_file(state, rec)),
-                        metadata={"case_id": case.case_id, "run_id": rec.run_id, "action": decision.action},
+                        json.dumps(render_case_file(state, rec)),  # Meko artifacts carry no metadata
                     )
                     rec = rec.model_copy(update={"meko_artifact_hash": ref.hash})
             except MekoError as exc:

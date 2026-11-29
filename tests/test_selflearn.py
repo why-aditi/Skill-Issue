@@ -81,7 +81,8 @@ async def test_night_shift_fills_both_gap_kinds_and_reports_improved() -> None:
     assert len(drafts) == 1 and drafts[0].source_case_ids == ["c_001", "c_002"]
     # Playbook gap -> section appended and re-uploaded, with no campaign infrastructure in it.
     docs = [d for d in lib.backend.docs.values() if any(PLAYBOOK_Q in ch for ch in d["chunks"])]
-    assert len(docs) == 1 and len(lib.backend.docs) == 4
+    # Meko keeps the previous version under the same filename as its own document (4 playbooks + 1).
+    assert len(docs) == 1 and len(lib.backend.docs) == 5
     text = "\n".join(docs[0]["chunks"])
     for leak in ("64512", "185.22.14", "fp_cs_abc123"):
         assert leak not in text
@@ -98,7 +99,9 @@ async def test_no_todos_means_nothing_to_do() -> None:
 
 async def test_unfillable_gap_is_reported_without_replay() -> None:
     s = await setup()
-    await s["lib"].context_search("asn=99999 ip_prefix=9.9.9.0/24", [PAT])
+    # >= 4 words: Meko files shorter searches under clarify_prompts (vague_prompt), not add_context.
+    q = "ATTACKER FINGERPRINT infrastructure: asn=99999 ip_prefix=9.9.9.0/24"
+    await s["lib"].context_search(q, [PAT])
     out = await nightly_selflearn("r1", 2, **s["kw"])
     assert [(o.gap_kind, o.verdict, o.score_after) for o in out] == [("fingerprint", "no_fill", None)]
 

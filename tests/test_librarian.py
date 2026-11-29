@@ -67,8 +67,9 @@ async def test_new_draft_is_private_and_queued() -> None:
     row = s["repo"].get_pattern(d.pattern_id)
     assert row.status == "draft" and row.source_case_ids == ["c_001"]
     assert row.features["text"].startswith(f"ATTACKER FINGERPRINT {d.pattern_id}")
-    mem = s["lib"].backend.packs[PAT].memories[row.meko_memory_id]
-    assert mem.owner == "librarian" and not mem.promoted
+    pack = s["lib"].backend.packs[PAT]
+    mem = pack.memories[row.meko_memory_id]  # still in the private store, i.e. not promoted
+    assert mem.owner == "librarian" and row.meko_memory_id not in pack.promoted
     assert [p["pattern_id"] for p in published(s["bus"], "pattern_drafted")] == [d.pattern_id]
 
 
@@ -204,5 +205,7 @@ def test_sync_hooks(monkeypatch: pytest.MonkeyPatch) -> None:
     assert s["repo"].get_pattern(d.pattern_id).status == "promoted"
     librarian.reject_pattern(d.pattern_id, mem_id)
     assert s["repo"].get_pattern(d.pattern_id).status == "rejected"
-    assert not asyncio.run(field_sees(s["field"], d.pattern_id))
+    # Meko cannot delete a promoted memory over MCP (memory_is_promoted): it stays shared until it is
+    # removed in the Cloud UI, so the field identity still sees it.
+    assert asyncio.run(field_sees(s["field"], d.pattern_id))
     librarian.on_verdict("c_001", "dismissed")  # no-op
