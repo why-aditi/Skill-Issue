@@ -503,8 +503,8 @@ def build_case_analyst(
                 # list them and match the latest login's infra locally, as the signal agents do.
                 from agents.pipeline import infra_of, match_fingerprints, promoted_fingerprints
 
+                # A real login only: no fallback to another event type (it would match on fewer fields).
                 login = next((e for e in reversed(events) if e.type == "login"), None)
-                login = login or (events[-1] if events else None)
                 listing = promoted_fingerprints(meko, datapack("patterns"))
                 fps = await asyncio.wait_for(listing, SEARCH_DEADLINE_S)
                 found = match_fingerprints(fps, infra_of(login) if login is not None else {})

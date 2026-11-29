@@ -47,6 +47,7 @@ from meko import FakeMeko, MekoClient, MekoError
 from meko.models import Identity, band
 from sim.bus import EventBus, Message
 
+INFRA_FIELDS = ("asn", "ip_prefix", "ua_family", "device_fp")
 _INFRA_KV = re.compile(r"\b(asn|ip_prefix|ua_family|device_fp)=([^,|\n]+)")  # values may hold spaces
 log = logging.getLogger(__name__)
 
@@ -106,12 +107,14 @@ async def promoted_fingerprints(meko: Any, patterns_dp: str) -> list[Fingerprint
 def match_fingerprints(
     fps: Sequence[Fingerprint], infra: dict[str, object]
 ) -> list[tuple[Fingerprint, float]]:
-    """(fingerprint, quality) for each one sharing any field; quality = share of the event's infra
-    fields found in it (4/4 or 3/4 High, 2/4 Mid, 1/4 Low), best first."""
+    """(fingerprint, quality) for each one sharing any field; quality = matched fields / all 4 infra
+    fields (4/4 or 3/4 High, 2/4 Mid, 1/4 Low), best first."""
     mine = {(k, str(v)) for k, v in infra.items()}
     if not mine:
         return []
-    hits = [(f, round(len(mine & f.infra) / len(mine), 4)) for f in fps]
+    # Fixed denominator: an event carrying only 1-2 infra fields must not reach High on them alone
+    # (High gates BLOCK); 3 of the 4 fields is the minimum for High.
+    hits = [(f, round(len(mine & f.infra) / len(INFRA_FIELDS), 4)) for f in fps]
     return sorted((h for h in hits if h[1] > 0), key=lambda h: -h[1])
 
 

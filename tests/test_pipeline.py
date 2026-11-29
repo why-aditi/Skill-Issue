@@ -229,3 +229,13 @@ def test_identities_derive_the_other_client() -> None:
     assert li is lib and f is not None and f.identity == "field"
     assert identities(None) == (None, None)
 
+
+
+def test_sparse_event_cannot_reach_high_band() -> None:
+    """Quality is over all 4 infra fields: an event carrying only device_fp scores 1/4 (Low), never High."""
+    from agents.pipeline import Fingerprint, match_fingerprints
+
+    fp = Fingerprint("fp_s", "m", "", frozenset({("asn", "1"), ("ip_prefix", "1.2.3.0/24"),
+                                                   ("ua_family", "U"), ("device_fp", "d")}))
+    assert match_fingerprints([fp], {"device_fp": "d"}) == [(fp, 0.25)]
+    assert match_fingerprints([fp], {"asn": 1, "ua_family": "U", "device_fp": "d"}) == [(fp, 0.75)]
