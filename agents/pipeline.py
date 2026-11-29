@@ -5,7 +5,7 @@
 
 Per event (awaited by the replayer before the next one):
   1. each signal agent that accepts the event scores it; when base >= 0.2 (Meko mode) it runs the
-     si-patterns pattern check (field identity, context_search, cached per infra key per sim hour)
+     si-patterns pattern check (field identity, promoted list read once per sim hour, local match)
      and rescores with the hits (pattern boost);
   2. `scores` row + `event_scored`; final >= 0.4 -> si-signals memory (field identity) +
      `signal_written`; the signal joins the account's 24 h risk window;
@@ -26,6 +26,7 @@ import asyncio
 import ipaddress
 import logging
 import os
+import re
 from collections.abc import Callable, Sequence
 from datetime import datetime, timedelta
 from typing import Any, Literal
@@ -45,6 +46,7 @@ from meko import FakeMeko, MekoClient, MekoError
 from meko.models import Identity, band
 from sim.bus import EventBus, Message
 
+_INFRA_KV = re.compile(r"\b(asn|ip_prefix|ua_family|device_fp)=([^,|\n]+)")  # values may hold spaces
 log = logging.getLogger(__name__)
 
 SCORERS: tuple[Scorer, ...] = (login_sentinel, device, transaction, support_channel)
@@ -110,7 +112,7 @@ class Pipeline:
         self.devices: dict[tuple[int, str], set[str]] = {}  # (day, device_fp) -> users
         self.attack_users: set[str] = set()  # ground truth, benchmark confirmation only
         self.matched: dict[str, set[str]] = {}  # user -> pattern ids over this run's scores
-        self.pattern_cache: dict[tuple[object, ...], list[PatternHit]] = {}
+        self.pattern_cache: dict[int, list[tuple[str, str, set[tuple[str, str]]]]] = {}
         self.n_cases = 0
         self.next_auto_approve: datetime | None = None
         self._queue: asyncio.Queue[Message] | None = None
@@ -160,34 +162,46 @@ class Pipeline:
             self.bus.unsubscribe(self._queue)
 
     # ---- Meko: pattern check + signal memory --------------------------------------
+    async def promoted_fingerprints(self, bucket: int) -> list[tuple[str, str, set[tuple[str, str]]]]:
+        """(pattern_id, memory_id, infra key=value pairs) of every promoted si-patterns fingerprint,
+        listed once per sim-hour bucket. Meko's context_search never returns promoted memories
+        (live check, Nov 2026), so the pattern check reads the promoted list instead of searching."""
+        if bucket in self.pattern_cache:
+            return self.pattern_cache[bucket]
+        assert self.field is not None
+        rows, page, pages = [], 1, 1
+        while page <= pages:
+            res = await self.field.memory_get_all(self.cfg.datapacks.patterns, promoted=True,
+                                                   page=page, page_size=100)
+            rows += res.memories
+            pages, page = res.total_pages, page + 1
+        fps = []
+        for m in rows:
+            fp = case_analyst._FP_ID.search(m.text)
+            fps.append((str(m.metadata.get("pattern_id") or (fp.group(1) if fp else m.memory_id)),
+                        m.memory_id, {(k, v.strip()) for k, v in _INFRA_KV.findall(m.text)}))
+        self.pattern_cache = {bucket: fps}  # ponytail: only the current hour is ever asked for
+        return fps
+
     async def pattern_hits(self, event: Event) -> list[PatternHit]:
+        """Match quality = share of the event's infra fields found in a fingerprint (incl. variants)."""
         if self.field is None:
             return []
-        infra = infra_of(event)
+        infra = {(k, str(v)) for k, v in infra_of(event).items()}
         if not infra:
             return []
-        pc = self.cfg.pattern_cache
-        names = {"asn": "asn", "ip_prefix24": "ip_prefix", "ua_family": "ua_family", "device_fp": "device_fp"}
-        bucket = int(event.ts.timestamp() // (3600 * pc.ttl_sim_hours))
-        key = (*(infra.get(names.get(f, f)) for f in pc.key_fields), bucket)
-        if key in self.pattern_cache:
-            return self.pattern_cache[key]
+        bucket = int(event.ts.timestamp() // (3600 * self.cfg.pattern_cache.ttl_sim_hours))
         try:
-            res = await self.field.context_search(pattern_query(infra), [self.cfg.datapacks.patterns])
+            fps = await self.promoted_fingerprints(bucket)
         except MekoError as exc:
             log.warning("pattern check failed for %s: %s", event.event_id, exc)
             return []  # not cached: retry next time
         hits = []
-        for h in res.hits:
-            b = band(h.score)
-            if h.source != "memory" or b == "none":
-                continue
-            # A promoted memory loses its metadata on Meko: fall back to the id in the fingerprint text.
-            fp = case_analyst._FP_ID.search(h.text)
-            pid = str(h.metadata.get("pattern_id") or (fp.group(1) if fp else h.id))
-            q = min(1.0, h.score)
-            hits.append(PatternHit(pattern_id=pid, meko_memory_id=h.id, match_quality=q, band=b))
-        self.pattern_cache[key] = hits
+        for pid, mid, kv in fps:
+            q = round(len(infra & kv) / len(infra), 4)
+            b = band(q)
+            if b != "none":
+                hits.append(PatternHit(pattern_id=pid, meko_memory_id=mid, match_quality=q, band=b))
         return hits
 
     async def write_signal(self, sig: Signal) -> Signal:

@@ -106,8 +106,9 @@ async def test_pipeline_flow_signals_memory_and_cache(decisions: list[Case]) -> 
     assert len(found.memories) == len(sigs)
     assert found.memories[0].text.startswith("RISK SIGNAL | user=u_a | agent=")
     assert found.memories[0].agent_id in ("login_sentinel", "device", "transaction")
-    # pattern checks: cached per (asn, /24, ua, device) per sim hour -> far fewer than scored events
-    checks = [r for r in log.records if r.tool == "context_search"]
+    # pattern checks: promoted list read once per sim hour (no searches) -> far fewer than scored events
+    assert not any(r.tool == "context_search" and r.identity == "field" for r in log.records)
+    checks = [r for r in log.records if r.tool == "memory_get_all"]
     assert 1 <= len(checks) < sum(k == "event_scored" for k in n) / 2
     assert {r.identity for r in checks} == {"field"}
 
@@ -135,6 +136,30 @@ async def test_returning_attacker_gets_pattern_boost(decisions: list[Case]) -> N
     scored = [d for k, d in bus.history if k == "event_scored" and d["event_id"] == events[1].event_id]
     assert scored
     assert all(d["matched_pattern_ids"] == ["fp_cs_01"] and d["pattern_boost"] > 0.3 for d in scored)
+    await p.aclose()
+
+
+async def test_pattern_match_quality_is_share_of_infra_fields() -> None:
+    """Promoted fingerprints are matched locally (Meko search never returns them): 4/4 fields -> High,
+    2/4 -> Mid, 1/4 -> Low (no boost), 0/4 -> no hit. Variants appended by the Librarian count too."""
+    lib, field = FakeMeko.pair()
+    mem = await lib.memory_add(datapack("patterns"), fingerprint_text(
+        "fp_x", "credential_stuffing", 1,
+        {"asn": 64500, "ip_prefix": "203.0.113.0/24", "ua_family": "BotX/1.0", "device_fp": "d1"},
+        "b", "STEP_UP", ["c_1"]) + "\nvariants: device_fp=d2")
+    await lib.memory_promote(mem.memory_id)
+    p = pipeline("r3", "meko", EventBus(), cfg=CFG, meko=field, llm=FakeLLM([]), store=store_for([]))
+    base = campaign("cs_01", [victim("u_q")])[0]
+
+    def ev(**kw: object) -> Event:
+        return base.model_copy(update={"asn": 64500, "ip": "203.0.113.9", "ua_family": "BotX/1.0",
+                                       "device_fp": "d1", **kw})
+
+    assert [(h.pattern_id, h.band) for h in await p.pattern_hits(ev())] == [("fp_x", "high")]
+    assert [h.band for h in await p.pattern_hits(ev(device_fp="d2"))] == ["high"]  # variant
+    assert [h.band for h in await p.pattern_hits(ev(asn=1, ip="10.0.0.1"))] == ["mid"]
+    assert [h.band for h in await p.pattern_hits(ev(asn=1, ip="10.0.0.1", ua_family="Chrome"))] == ["low"]
+    assert await p.pattern_hits(ev(asn=1, ip="10.0.0.1", ua_family="Chrome", device_fp="zz")) == []
     await p.aclose()
 
 
