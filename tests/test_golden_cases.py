@@ -780,10 +780,10 @@ TRAVEL = ["benign_decoy_travel", "ambiguous_travel_then_new_payee_transfer"]
 @pytest.mark.xfail(
     strict=True,
     reason=(
-        "Meko-mode retrieval: the analyst's si-patterns + si-playbooks query always starts with 'attacker "
-        "fingerprint' plus infra tokens, so (with FakeMeko keyword overlap) the top-3 playbook excerpts are "
-        "attack typology / step-up passages and kb/false-positive-guide.md 'Benign travel' never reaches a "
-        "travel case's prompt. Re-check against real Meko hybrid search before tuning the query."
+        "Meko-mode retrieval with FakeMeko: the analyst's si-playbooks query is now the case's feature "
+        "words (new country new asn), but FakeMeko splits kb/*.md on blank lines and scores by keyword "
+        "overlap, so the 'Benign travel' heading and its body are separate passages and the top-3 ties go "
+        "elsewhere. Re-check against real Meko hybrid search before tuning further."
     ),
 )
 @pytest.mark.parametrize("name", TRAVEL)
@@ -822,15 +822,6 @@ async def test_travel_prompt_baseline_carries_false_positive_guidance(
     assert rec.decision.action == c.action
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        "The signal agents match fp_cs_01 at High band (q=1.00, infra-only query) but the analyst's own "
-        "retrieval query mixes in top-feature tokens, so FakeMeko scores the same fingerprint 0.59 "
-        "(Mid band) in pattern_matches; the prompt then says BLOCK needs a High-band match while "
-        "showing band=mid."
-    ),
-)
 async def test_returning_attacker_fingerprint_reaches_analyst_at_high_band(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

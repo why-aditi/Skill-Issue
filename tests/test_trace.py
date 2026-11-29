@@ -33,7 +33,7 @@ def test_trace_shape_and_artifact() -> None:
     assert {e.source_kind for e in t.evidence} <= {"event", "signal", "fingerprint", "playbook"}
     assert t.steps_considered == BLOCK["steps_considered"]
     assert t.what_would_change_my_mind == BLOCK["what_would_change_my_mind"]
-    assert set(t.cost) == {"tokens", "meko_searches", "latency_ms"} and t.cost["meko_searches"] == 2
+    assert set(t.cost) == {"tokens", "meko_searches", "latency_ms"} and t.cost["meko_searches"] == 3
     assert t.technical["prompt_hash"] and t.technical["completed_steps"][-1] == "record"
     assert not t.llm_error
     art = trace.case_artifact("c_001", rec.meko_artifact_hash, meko=meko)  # type: ignore[attr-defined]

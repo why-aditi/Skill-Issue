@@ -13,7 +13,7 @@ import pytest
 from agents import case_analyst
 from agents.case_analyst import ChaosKill, aresume_case, decide_case, resume_case
 from agents.config import load_config
-from agents.contracts import Case, Score, ScoredEvent, Signal
+from agents.contracts import Case, CaseDecision, Score, ScoredEvent, Signal
 from agents.prompts import est_tokens
 from data.schema import Event, UserProfile
 from llm import FakeLLM, LLMUnavailableError
@@ -94,7 +94,7 @@ async def seeded() -> tuple[FakeMeko, MemoryCallLog]:
     await lib.knowledgebase_upload_document(
         datapack("playbooks"),
         "step-up-policy.md",
-        "## When BLOCK is justified\nA promoted attacker fingerprint.",
+        "## When BLOCK is justified\nA promoted attacker fingerprint matching a new asn and ua.",
     )
     logger.records.clear()
     return lib, logger
@@ -128,7 +128,7 @@ async def test_valid_decision_path() -> None:
     prompt = "\n".join(m["content"] for m in call["messages"])
     assert "json" in prompt and est_tokens(call["messages"]) <= 6000
     assert "fp_cs02" in prompt and "status=promoted" in prompt and "u_9" not in prompt
-    assert tools(logger).count("context_search") == 2
+    assert tools(logger).count("context_search") == 3  # signals; patterns; playbooks
     assert "track_token_usage" in tools(logger)
     conv = await meko.conversation_get(rec.meko_conversation_id)
     steps = [m.metadata["step"] for m in conv.messages]
@@ -226,7 +226,8 @@ async def test_baseline_mode_makes_no_context_search() -> None:
         run_id="r1",
         prior_signals=[Signal(scored=s, summary="new network")],
     )
-    assert rec.decision.action == "BLOCK"
+    # baseline has no fingerprints and no money signal, so the code-level policy check downgrades BLOCK
+    assert rec.decision.action == "STEP_UP" and "Policy check" in rec.decision.steps_considered[-1]
     assert "context_search" not in tools(logger)
     prompt = llm.calls[0]["messages"][1]["content"]
     assert "ev_1" in prompt  # 100 h old: full history, not the 48 h window
@@ -252,3 +253,42 @@ def test_signal_filter_matches_exact_user_only() -> None:
     assert is_users_signal("RISK SIGNAL | user=u_12 | agent=device", "u_12")
     assert not is_users_signal("RISK SIGNAL | user=u_123 | agent=device", "u_12")
     assert not is_users_signal("RISK SIGNAL | user=u_1 | agent=device", "u_12")
+
+
+def _ev(id_: str, kind: str, text: str, **kw: Any) -> Any:
+    from agents.prompts import Evidence
+
+    return Evidence(id=id_, kind=kind, text=text, **kw)  # type: ignore[arg-type]
+
+
+def test_block_policy_enforced_in_code() -> None:
+    from agents.case_analyst import enforce_block_policy
+
+    block = CaseDecision.model_validate_json(json.dumps(BLOCK))
+    draft = _ev("fp_d", "fingerprint", "ATTACKER FINGERPRINT fp_d", band="high", promoted=False)
+    promoted = _ev("fp_p", "fingerprint", "ATTACKER FINGERPRINT fp_p", band="high", promoted=True)
+    mid = _ev("fp_m", "fingerprint", "ATTACKER FINGERPRINT fp_m", band="mid", promoted=True)
+    login = _ev("s1", "signal", "RISK SIGNAL | user=u | agent=login_sentinel | day=1 | score=0.70", score=0.7)
+    txn = _ev("s2", "signal", "RISK SIGNAL | user=u | agent=transaction | day=1 | score=0.55", score=0.55)
+
+    assert enforce_block_policy(block, [promoted], []).action == "BLOCK"
+    assert enforce_block_policy(block, [], [login, txn]).action == "BLOCK"  # money after 2 agents
+    for patterns, signals in [([draft], []), ([mid], []), ([], [login]), ([], [txn])]:
+        d = enforce_block_policy(block, patterns, signals)
+        assert d.action == "STEP_UP" and d.why_plain.startswith("Stepped up")
+
+
+async def test_slow_meko_search_hits_deadline(monkeypatch: pytest.MonkeyPatch) -> None:
+    import asyncio
+
+    import agents.case_analyst as ca
+
+    meko, _ = await seeded()
+
+    async def hang(*_: Any, **__: Any) -> Any:
+        await asyncio.sleep(10)
+
+    monkeypatch.setattr(ca, "SEARCH_DEADLINE_S", 0.05)
+    monkeypatch.setattr(meko, "context_search", hang)
+    rec = await run(FakeLLM([BLOCK]), meko)
+    assert rec.decision.action == "STEP_UP"  # no evidence reached the analyst, so BLOCK is not allowed

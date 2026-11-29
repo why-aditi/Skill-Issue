@@ -143,7 +143,7 @@ def test_empty_search_decides_without_inventing_evidence() -> None:
     assert rec.decision.action == "STEP_UP" and not rec.llm_error
     assert "ev_3" in prompts[0]  # decided from the gathered events
     t = trace_of(meko, rec)
-    assert t.technical["retrieval_error"] is False and t.cost["meko_searches"] == 2
+    assert t.technical["retrieval_error"] is False and t.cost["meko_searches"] == 3
     assert any("No matching attacker fingerprints or prior signals" in s for s in t.steps_considered)
     assert "fp_cs02" not in evidence_ids(t)  # an unknown id is dropped, not shown as evidence
     assert evidence_ids(t) <= {"ev_1", "ev_2", "ev_3"}  # only gathered events, if anything

@@ -63,6 +63,9 @@ BASELINE_WINDOW_TOKENS = 128_000  # llama-3.3-70b 131k window minus room for the
 BASELINE_HISTORY_HOURS = 24 * 365  # "all of the account's events"
 SIGNAL_LIMIT = 10
 PATTERN_PLAYBOOK_LIMIT = 10
+# Hard deadline per analyst context_search, retries included (MekoClient alone: 30 s x 4 tries).
+# ponytail: one env knob; per-datapack deadlines if real Meko latency differs a lot by datapack.
+SEARCH_DEADLINE_S = float(os.getenv("CASE_ANALYST_SEARCH_TIMEOUT_S", "8"))
 
 
 class ChaosKill(RuntimeError):
@@ -163,26 +166,28 @@ def _risk(text: str) -> float | None:
     return float(m.group(1)) if m else None
 
 
-def pattern_query(signals: Sequence[Evidence], events: Sequence[Event], top: int) -> str:
-    """§7.5: si-patterns + si-playbooks query from the top features, plus the latest login's
-    infrastructure (fingerprints are keyed on asn / ip /24 / ua family / device)."""
-    feats: list[str] = []
-    for s in sorted(signals, key=lambda s: s.score or 0.0, reverse=True):
-        for k, v in _features(s.text):
-            if len(feats) < top and not any(f.startswith(f"{k}=") for f in feats):
-                feats.append(f"{k}={v}")
+def pattern_query(events: Sequence[Event]) -> str:
+    """si-patterns query: the latest login's infrastructure in exactly the signal agents' query shape
+    (agents.pipeline.pattern_query), so the analyst sees a fingerprint at the band they matched it at."""
+    from agents.pipeline import infra_of
+    from agents.pipeline import pattern_query as fingerprint_query
+
     login = next((e for e in reversed(events) if e.type == "login"), events[-1] if events else None)
-    infra: list[str] = []
-    if login is not None:
-        if login.asn is not None:
-            infra.append(f"asn={login.asn}")
-        if login.ip:
-            infra.append("ip_prefix=" + ".".join(login.ip.split(".")[:3]) + ".0/24")
-        if login.ua_family:
-            infra.append(f"ua_family={login.ua_family}")
-        if login.device_fp:
-            infra.append(f"device_fp={login.device_fp}")
-    return " ".join(["attacker fingerprint", *feats, *infra])
+    return fingerprint_query(infra_of(login) if login is not None else {})
+
+
+def playbook_query(signals: Sequence[Evidence], events: Sequence[Event], top: int) -> str:
+    """si-playbooks query in plain words from the strongest features (e.g. "new country new asn"), so
+    false-positive guidance ranks as well as attack typology; event types only when there are none."""
+    words: list[str] = []
+    for s in sorted(signals, key=lambda s: s.score or 0.0, reverse=True):
+        for k, _ in _features(s.text):
+            w = k.replace("_", " ")
+            if len(words) < top and w not in words:
+                words.append(w)
+    if not words:  # no signal features: fall back to what the account did
+        words = sorted({e.type for e in events})
+    return " ".join(words)
 
 
 def kb_sections(kb_dir: Path = KB_DIR) -> list[Evidence]:
@@ -198,6 +203,40 @@ def kb_sections(kb_dir: Path = KB_DIR) -> list[Evidence]:
             if c.strip()
         ]
     return out
+
+
+_AGENT = re.compile(r"\bagent=(\w+)")
+STRONG_SIGNAL = 0.4  # §6/§7: the signal-write threshold
+
+
+def block_reason(patterns: Sequence[Evidence], signals: Sequence[Evidence]) -> str | None:
+    """Why BLOCK is allowed (kb/step-up-policy.md, prompts.SYSTEM), or None. Enforced in code because
+    the prompt alone does not bind the LLM: a promoted fingerprint at High band, OR money movement
+    (a transaction signal) on top of strong signals from at least two independent agents."""
+    if any(p.promoted and p.band == "high" for p in patterns):
+        return "promoted fingerprint at High band"
+    agents = {
+        m.group(1) for s in signals if (s.score or 0.0) >= STRONG_SIGNAL and (m := _AGENT.search(s.text))
+    }
+    if "transaction" in agents and len(agents) >= 2:
+        return "money movement after strong signals from independent agents"
+    return None
+
+
+def enforce_block_policy(
+    d: CaseDecision, patterns: Sequence[Evidence], signals: Sequence[Evidence]
+) -> CaseDecision:
+    """Downgrade a BLOCK the evidence does not support to STEP_UP (never to ALLOW)."""
+    if d.action != "BLOCK" or block_reason(patterns, signals):
+        return d
+    note = ("Policy check: BLOCK needs a promoted High-band fingerprint or money movement after strong "
+            "signals from two agents; neither is in the evidence, so the account is stepped up instead.")
+    why = d.why_plain.removeprefix("Blocked:").strip()
+    return d.model_copy(update={
+        "action": "STEP_UP",
+        "why_plain": f"Stepped up: {why}" if why else "Stepped up: BLOCK was not supported by the evidence.",
+        "steps_considered": [*d.steps_considered, note],
+    })
 
 
 def _signal_evidence(s: Signal) -> Evidence:
@@ -415,11 +454,15 @@ def build_case_analyst(
             playbooks = kb_sections()
             how = "baseline: raw history, every prior signal and the full playbook text (no Meko search)"
         elif m is not None:
+            meko = m
+
+            async def search(query: str, packs: list[str], limit: int) -> Any:
+                call = meko.context_search(query, packs, limit=limit)
+                return await asyncio.wait_for(call, SEARCH_DEADLINE_S)
+
             try:
-                res = await m.context_search(
-                    f"signals for {case.user_id} last {ca.gather_hours}h",
-                    [datapack("signals")],
-                    limit=SIGNAL_LIMIT,
+                res = await search(
+                    f"signals for {case.user_id} last {ca.gather_hours}h", [datapack("signals")], SIGNAL_LIMIT
                 )
                 searches += 1
                 signals = [
@@ -431,12 +474,15 @@ def build_case_analyst(
                     signals = [
                         _signal_evidence(s) for s in ctx.prior_signals if s.scored.user_id == case.user_id
                     ]
-                query = pattern_query(signals, events, ca.query_top_features)
-                res2 = await m.context_search(
-                    query, [datapack("patterns"), datapack("playbooks")], limit=PATTERN_PLAYBOOK_LIMIT
+                res2 = await search(pattern_query(events), [datapack("patterns")], PATTERN_PLAYBOOK_LIMIT)
+                searches += 1
+                res3 = await search(
+                    playbook_query(signals, events, ca.query_top_features),
+                    [datapack("playbooks")],
+                    ca.playbook_excerpts,
                 )
                 searches += 1
-                for h in res2.hits:
+                for h in [*res2.hits, *res3.hits]:
                     if h.datapack == datapack("patterns") and h.source == "memory":
                         fp = _FP_ID.search(h.text)
                         promoted = bool(h.metadata.get("promoted") or h.metadata.get("status") == "promoted")
@@ -452,10 +498,10 @@ def build_case_analyst(
                         )
                     elif h.datapack == datapack("playbooks") and len(playbooks) < ca.playbook_excerpts:
                         playbooks.append(Evidence(id=h.id, kind="playbook", text=h.text, score=h.score))
-            except MekoError as exc:
-                log.warning("case %s: retrieval failed: %s", case.case_id, exc)
+            except (MekoError, TimeoutError) as exc:
+                log.warning("case %s: retrieval failed: %s", case.case_id, exc or type(exc).__name__)
                 error = True
-            how = f"{searches} context_search call(s) (si-signals; si-patterns + si-playbooks)"
+            how = f"{searches} context_search call(s) (si-signals; si-patterns; si-playbooks)"
         else:
             how = "no Meko client: no retrieval"
         out = {
@@ -533,6 +579,12 @@ def build_case_analyst(
                 )
                 if out["decision"] is None:
                     out["llm_failure"] = "invalid_output"
+                else:
+                    guarded = enforce_block_policy(
+                        out["decision"], state.get("pattern_matches", []), state.get("signals", [])
+                    )
+                    if guarded is not out["decision"]:
+                        out.update(decision=guarded, block_downgraded=True)
         d = out.get("decision")
         await turn(
             "decide",
