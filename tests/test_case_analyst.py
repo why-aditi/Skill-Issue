@@ -311,3 +311,22 @@ async def test_promoted_fingerprint_found_without_search(monkeypatch: pytest.Mon
     assert "fp_cs02" in prompt and "status=promoted" in prompt
     assert rec.decision.action == "BLOCK"  # promoted High-band fingerprint -> policy allows BLOCK
     assert "memory_get_all" in tools(logger)
+
+
+async def test_draft_fingerprints_scored_by_infra_overlap_not_search_score() -> None:
+    """Every fingerprint shares one text template, so Meko's similarity score rated drafts High with no
+    matching values (gate run, Nov 2026). Drafts are now scored by exact infra overlap with the login:
+    a template-only draft is dropped, one sharing 2 of 4 fields shows at Mid."""
+    meko, _ = await seeded()
+
+    async def draft(pid: str, infra: dict[str, Any]) -> None:
+        text = fingerprint_text(pid, "credential_stuffing", 1, infra, "failed logins", "STEP_UP", ["c_1"])
+        await meko.memory_add(datapack("patterns"), text, metadata={"pattern_id": pid})
+
+    await draft("fp_noise", {"asn": 1111, "ip_prefix": "10.9.9.0/24", "ua_family": "Firefox/Win"})
+    await draft("fp_two", {"asn": 64512, "ip_prefix": "10.9.9.0/24", "ua_family": "HeadlessChrome/Linux"})
+    llm = FakeLLM([ALLOW])
+    await run(llm, meko)
+    prompt = "\n".join(m["content"] for m in llm.calls[0]["messages"])
+    assert "fp_noise" not in prompt
+    assert "fp_two" in prompt and "fp_cs02" in prompt

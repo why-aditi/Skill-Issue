@@ -95,13 +95,15 @@ async def promoted_fingerprints(meko: Any, patterns_dp: str) -> list[Fingerprint
         res = await meko.memory_get_all(patterns_dp, promoted=True, page=page, page_size=100)
         rows += res.memories
         pages, page = res.total_pages, page + 1
-    out = []
-    for m in rows:
-        fp = case_analyst._FP_ID.search(m.text)
-        pid = str(m.metadata.get("pattern_id") or (fp.group(1) if fp else m.memory_id))
-        kv = frozenset((k, v.strip()) for k, v in _INFRA_KV.findall(m.text))
-        out.append(Fingerprint(pid, m.memory_id, m.text, kv))
-    return out
+    return [fingerprint_of(m.memory_id, m.text, m.metadata) for m in rows]
+
+
+def fingerprint_of(memory_id: str, text: str, metadata: dict[str, Any] | None = None) -> Fingerprint:
+    """Parse a fingerprint memory (draft or promoted): id from metadata, else from the text."""
+    fp = case_analyst._FP_ID.search(text)
+    pid = str((metadata or {}).get("pattern_id") or (fp.group(1) if fp else memory_id))
+    kv = frozenset((k, v.strip()) for k, v in _INFRA_KV.findall(text))
+    return Fingerprint(pid, memory_id, text, kv)
 
 
 def match_fingerprints(

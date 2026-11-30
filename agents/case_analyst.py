@@ -483,37 +483,42 @@ def build_case_analyst(
                     ca.playbook_excerpts,
                 )
                 searches += 1
+                from agents.pipeline import (
+                    fingerprint_of,
+                    infra_of,
+                    match_fingerprints,
+                    promoted_fingerprints,
+                )
+
+                # Every fingerprint (draft or promoted) is scored by exact infra-field overlap with the
+                # latest real login (no fallback to another event type: it would match on fewer
+                # fields). Meko's similarity score is not used: every fingerprint shares one text
+                # template, so a draft scored High with none of its values matching (gate run Nov 2026).
+                login = next((e for e in reversed(events) if e.type == "login"), None)
+                infra = infra_of(login) if login is not None else {}
+
+                def evidence(fp: Any, promoted: bool) -> Evidence | None:
+                    q = next((q for _, q in match_fingerprints([fp], infra)), 0.0)
+                    if band(q) not in ("high", "mid"):  # Low = one shared field: noise, not shown
+                        return None
+                    return Evidence(id=fp.pattern_id, kind="fingerprint", text=fp.text, score=q,
+                                    band=band(q), promoted=promoted)
+
                 for h in [*res2.hits, *res3.hits]:
                     if h.datapack == datapack("patterns") and h.source == "memory":
-                        fp = _FP_ID.search(h.text)
                         promoted = bool(h.metadata.get("promoted") or h.metadata.get("status") == "promoted")
-                        patterns.append(
-                            Evidence(
-                                id=fp.group(1) if fp else h.id,
-                                kind="fingerprint",
-                                text=h.text,
-                                score=h.score,
-                                band=band(h.score),
-                                promoted=promoted,
-                            )
-                        )
+                        if ev := evidence(fingerprint_of(h.id, h.text, h.metadata), promoted):
+                            patterns.append(ev)
                     elif h.datapack == datapack("playbooks") and len(playbooks) < ca.playbook_excerpts:
                         playbooks.append(Evidence(id=h.id, kind="playbook", text=h.text, score=h.score))
                 # Promoted fingerprints never come back from context_search (live Meko, Nov 2026):
-                # list them and match the latest login's infra locally, as the signal agents do.
-                from agents.pipeline import infra_of, match_fingerprints, promoted_fingerprints
-
-                # A real login only: no fallback to another event type (it would match on fewer fields).
-                login = next((e for e in reversed(events) if e.type == "login"), None)
+                # list them instead. A promoted entry replaces a search hit with the same id.
                 listing = promoted_fingerprints(meko, datapack("patterns"))
-                fps = await asyncio.wait_for(listing, SEARCH_DEADLINE_S)
-                found = match_fingerprints(fps, infra_of(login) if login is not None else {})
-                ids = {f.pattern_id for f, _ in found}
-                patterns = [p for p in patterns if p.id not in ids] + [
-                    Evidence(id=f.pattern_id, kind="fingerprint", text=f.text, score=q, band=band(q),
-                             promoted=True)
-                    for f, q in found[:PATTERN_PLAYBOOK_LIMIT]
-                ]
+                listed = await asyncio.wait_for(listing, SEARCH_DEADLINE_S)
+                promoted_evs = [ev for f in listed if (ev := evidence(f, True))]
+                ids = {p.id for p in promoted_evs}
+                patterns = [p for p in patterns if p.id not in ids] + promoted_evs
+                patterns = sorted(patterns, key=lambda p: -(p.score or 0.0))[:PATTERN_PLAYBOOK_LIMIT]
             except (MekoError, TimeoutError) as exc:
                 log.warning("case %s: retrieval failed: %s", case.case_id, exc or type(exc).__name__)
                 error = True
