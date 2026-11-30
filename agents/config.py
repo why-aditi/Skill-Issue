@@ -35,13 +35,6 @@ class PatternCache(_Strict):
     ttl_sim_hours: int
 
 
-class Datapacks(_Strict):
-    signals: str
-    patterns: str
-    playbooks: str
-    ops: str
-
-
 class LoginSentinelCfg(_Strict):
     history_hours: int
     weights: dict[str, float]
@@ -92,7 +85,6 @@ class AgentsConfig(_Strict):
     thresholds: Thresholds
     pattern_boost: PatternBoost
     pattern_cache: PatternCache
-    datapacks: Datapacks
     login_sentinel: LoginSentinelCfg
     device: DeviceCfg
     transaction: TransactionCfg

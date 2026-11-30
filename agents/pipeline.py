@@ -44,7 +44,7 @@ from api.schemas import CaseSummary, DecisionEvent, ScoreOut, SignalWritten
 from data.schema import Event
 from llm.models import LLMClient
 from meko import FakeMeko, MekoClient, MekoError
-from meko.models import Identity, band
+from meko.models import Identity, band, datapack
 from sim.bus import EventBus, Message
 
 INFRA_FIELDS = ("asn", "ip_prefix", "ua_family", "device_fp")
@@ -216,7 +216,7 @@ class Pipeline:
         bucket = int(event.ts.timestamp() // (3600 * self.cfg.pattern_cache.ttl_sim_hours))
         if bucket not in self.pattern_cache:
             try:
-                fps = await promoted_fingerprints(self.field, self.cfg.datapacks.patterns)
+                fps = await promoted_fingerprints(self.field, datapack("patterns"))
                 self.pattern_cache = {bucket: fps}
             except MekoError as exc:
                 log.warning("pattern check failed for %s: %s", event.event_id, exc)
@@ -232,7 +232,7 @@ class Pipeline:
         s = sig.scored
         try:
             mem = await self.field.memory_add(
-                self.cfg.datapacks.signals,
+                datapack("signals"),
                 sig.memory_text(),
                 metadata={"kind": "signal", "run_id": self.run_id, "event_id": s.event_id,
                           "user_id": s.user_id, "agent": s.agent, "day": s.day, "score": s.score.final},

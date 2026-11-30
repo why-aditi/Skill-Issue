@@ -79,7 +79,6 @@ def test_config_values_from_spec() -> None:
     assert CFG.support_channel.weights["urgency_language"] == 0.15
     assert CFG.case_analyst.gather_hours == 48 and CFG.case_analyst.json_retries == 1
     assert CFG.librarian.promote_min_cases == 2 and CFG.librarian.auto_approve_delay_sim_hours == 2
-    assert CFG.datapacks.signals == "si-signals"
 
 
 # ---- contracts ------------------------------------------------------------

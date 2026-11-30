@@ -239,3 +239,20 @@ def test_sparse_event_cannot_reach_high_band() -> None:
                                                    ("ua_family", "U"), ("device_fp", "d")}))
     assert match_fingerprints([fp], {"device_fp": "d"}) == [(fp, 0.25)]
     assert match_fingerprints([fp], {"asn": 1, "ua_family": "U", "device_fp": "d"}) == [(fp, 0.75)]
+
+
+async def test_pipeline_honours_datapack_prefix(
+    monkeypatch: pytest.MonkeyPatch, decisions: list[Case]
+) -> None:
+    """Regression (gate run e2e_92936d13): the signal agents read hard-coded si-* names from config, so
+    a dev run wrote its signals to the shared si-signals and never saw dev-patterns' promotions."""
+    monkeypatch.setenv("MEKO_DATAPACK_PREFIX", "dev")
+    vics = [victim("u_d")]
+    log = MemoryCallLog()
+    lib, field = FakeMeko.pair(logger=log)
+    bus = EventBus()
+    p = pipeline("rd", "meko", bus, cfg=CFG, meko=field, llm=FakeLLM([]), store=store_for(vics))
+    await run(p, campaign("cs_01", vics), bus)
+    packs = {r.datapack for r in log.records if r.datapack}
+    assert packs and all(d.startswith("dev-") for d in packs), packs
+    assert any(r.tool == "memory_add" and r.datapack == "dev-signals" for r in log.records)

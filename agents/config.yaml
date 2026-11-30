@@ -20,12 +20,6 @@ pattern_cache:
   key_fields: [asn, ip_prefix24, ua_family, device_fp]
   ttl_sim_hours: 1
 
-datapacks:                   # §6 datapacks
-  signals: si-signals
-  patterns: si-patterns
-  playbooks: si-playbooks
-  ops: si-ops
-
 login_sentinel:              # §7.1
   history_hours: 24          # input: last 24 h of that user's logins
   weights:
