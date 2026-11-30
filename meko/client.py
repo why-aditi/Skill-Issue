@@ -228,6 +228,80 @@ def _clamp(x: float) -> float:
     return round(max(0.0, min(1.0, x)), 4)
 
 
+def _transient_mcp(err: Any) -> bool:
+    """MCPError codes the streamable-HTTP client synthesises for transport trouble on an open session
+    (HTTP 4xx/5xx without a JSON-RPC body, session expired, stream closed, read timeout)."""
+    from mcp.types import CONNECTION_CLOSED, INTERNAL_ERROR, REQUEST_TIMEOUT
+
+    codes = (CONNECTION_CLOSED, INTERNAL_ERROR, REQUEST_TIMEOUT)
+    return err.code in codes or "Session terminated" in str(err)
+
+
+class _Session:
+    """One long-lived MCP session per client: a new session per call cost ~5.5 s against Meko Cloud,
+    a reused one ~1.1 s per call (Nov 2026). The transport's anyio task group must be exited by the
+    task that entered it, so an owner task holds it open; calls from any task share the session.
+    Restarted after a transport failure (`reset`) or when a new event loop is running (asyncio.run)."""
+
+    def __init__(self, url: str, headers: dict[str, str] | None, timeout_s: float) -> None:
+        self.url, self.headers, self.timeout_s = url, headers, timeout_s
+        self.session: Any = None
+        self.task: asyncio.Task[None] | None = None
+        self.loop: asyncio.AbstractEventLoop | None = None
+        self.stop: asyncio.Event | None = None
+        self.lock: asyncio.Lock | None = None
+
+    async def get(self) -> Any:
+        loop = asyncio.get_running_loop()
+        if self.loop is not loop:  # first use, or a new asyncio.run: the old loop's task is gone
+            self.loop, self.lock, self.task, self.session = loop, asyncio.Lock(), None, None
+        assert self.lock is not None
+        async with self.lock:
+            if self.session is None or self.task is None or self.task.done():
+                ready: asyncio.Future[Any] = loop.create_future()
+                self.stop = asyncio.Event()
+                self.task = loop.create_task(self._own(ready, self.stop))
+                self.session = await ready
+        return self.session
+
+    async def _own(self, ready: asyncio.Future[Any], stop: asyncio.Event) -> None:
+        import httpx2
+        from mcp import ClientSession
+        from mcp.client.streamable_http import streamable_http_client
+        from mcp.shared._httpx_utils import create_mcp_http_client
+
+        try:
+            async with (
+                create_mcp_http_client(headers=self.headers, timeout=httpx2.Timeout(self.timeout_s)) as http,
+                streamable_http_client(self.url, http_client=http) as (read, write),
+                ClientSession(read, write) as session,
+            ):
+                await session.initialize()
+                ready.set_result(session)
+                await stop.wait()
+        except BaseException as exc:  # noqa: BLE001 - handed to the waiting caller, or the session just ends
+            if not ready.done():
+                if isinstance(exc, asyncio.CancelledError):
+                    ready.cancel()
+                else:
+                    ready.set_exception(exc)
+            elif isinstance(exc, asyncio.CancelledError):
+                raise
+            log.debug("meko session ended: %r", exc)
+
+    def reset(self) -> None:
+        """Drop the session; the next call opens a new one."""
+        if self.stop is not None:
+            self.stop.set()
+        self.session = None
+
+    async def close(self) -> None:
+        task = self.task
+        self.reset()
+        if task is not None and not task.done() and self.loop is asyncio.get_running_loop():
+            await task
+
+
 class MekoClient:
     RETRIES = 3  # attempts after the first
     BACKOFF_S = 0.5  # 0.5, 1, 2 s
@@ -261,6 +335,12 @@ class MekoClient:
         self._mem_dp: dict[str, str] = {}  # memory_id -> datapack name
         self._art_dp: dict[str, str] = {}  # content_hash -> datapack name
         self._log_dp: dict[str, str] = {}  # self-learning log_id -> datapack name
+        headers = {"Authorization": f"Bearer {api_key}"} if api_key else None
+        self._session = _Session(url, headers, timeout_s)
+
+    async def aclose(self) -> None:
+        """Close the MCP session now (otherwise it closes when its event loop shuts down)."""
+        await self._session.close()
 
     @classmethod
     def from_env(cls, identity: Identity, **kw: Any) -> MekoClient:
@@ -274,37 +354,29 @@ class MekoClient:
 
     # ---- plumbing -----------------------------------------------------------
     async def _call(self, tool: str, args: dict[str, Any]) -> Any:
-        """One MCP tools/call over streamable HTTP; returns the raw structured content or parsed text.
-        A session per call keeps this safe across asyncio tasks (the MCP transport's task group must be
-        exited by the task that entered it)."""
+        """One MCP tools/call over the client's long-lived session; returns the raw structured content
+        or parsed text. Any transport-level failure drops the session, so the retry reconnects."""
         import httpx2
-        from mcp import ClientSession, MCPError
-        from mcp.client.streamable_http import streamable_http_client
-        from mcp.shared._httpx_utils import create_mcp_http_client
+        from mcp import MCPError
 
-        headers = {"Authorization": f"Bearer {self.api_key}"} if self.api_key else None
         try:
-            async with (
-                create_mcp_http_client(headers=headers, timeout=httpx2.Timeout(self.timeout_s)) as http,
-                streamable_http_client(self.url, http_client=http) as (read, write),
-                ClientSession(read, write) as session,
-            ):
-                await session.initialize()
-                res = await session.call_tool(tool, args, read_timeout_seconds=self.timeout_s)
+            session = await self._session.get()
+            res = await session.call_tool(tool, args, read_timeout_seconds=self.timeout_s)
         except Exception as exc:
             # The MCP transport runs in an anyio task group, so errors arrive wrapped in ExceptionGroups.
             leaf: BaseException = exc
             while isinstance(leaf, BaseExceptionGroup) and leaf.exceptions:
                 leaf = leaf.exceptions[0]
+            if isinstance(leaf, MCPError) and not _transient_mcp(leaf):
+                raise MekoToolError(f"{tool}: {leaf}") from exc  # a JSON-RPC error: the session is fine
+            self._session.reset()
             if isinstance(leaf, httpx2.HTTPStatusError):
                 code = leaf.response.status_code
                 if code == 429 or code >= 500:
                     raise MekoTransientError(f"{tool}: HTTP {code}") from exc
                 raise MekoToolError(f"{tool}: HTTP {code}") from exc
-            if isinstance(leaf, httpx2.TransportError | TimeoutError | OSError):
+            if isinstance(leaf, MCPError | httpx2.TransportError | TimeoutError | OSError):
                 raise MekoTransientError(f"{tool}: {leaf!r}") from exc
-            if isinstance(leaf, MCPError):
-                raise MekoToolError(f"{tool}: {leaf}") from exc
             raise
         text = "".join(getattr(c, "text", "") for c in res.content)
         if res.is_error:
