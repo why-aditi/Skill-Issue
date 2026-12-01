@@ -68,11 +68,11 @@ Why step-ups no longer count against the gate: almost all of them are one case, 
 Scoring rules for these checks:
 - **The 15 campaigns** are the 13 attack campaigns plus the 2 benign-travel decoys. A decoy counts as caught when none of its users is escalated.
 - **"Stopped by memory"** (`bench/run_e2e.py`, `ReturnResult`): a returning campaign counts when all five hold:
-  1. Its original was not blocked: no BLOCK on the original's victims between the original's first and last event.
+  1. Its original was not blocked (no BLOCK on the original's victims between the original's first and last event), **or** every BLOCK on the original was memory's doing within the original itself: the fingerprint reason, on a fingerprint learned in this run from a *different* victim of the same original. This is the fraud-ring case: the ring's first victims teach the fingerprint that blocks its later victims, so the original is already stopped by memory and the return is blocked on the same fingerprint (Dec 2026).
   2. The return got a BLOCK on one of its victims after its first event and strictly before its takeover point.
   3. That BLOCK's recorded reason (`decisions.block_reason`, set by the code-level policy check `case_analyst.block_reason`) is the promoted High-band fingerprint, not money movement.
   4. One of that BLOCK's matched fingerprints (`decisions.matched_pattern_ids`) was learned **in this run** from a case on the original's victims (`patterns.source_case_ids` → `cases` of this run). A promoted fingerprint left in Meko by an earlier run does not count.
-  5. In the baseline run, the same return was not blocked. If the baseline blocks it too, the improvement is not coming from memory.
+  5. In the baseline run, the same return was not blocked, and when rule 1 passed on its second branch, the original was not blocked either. If the baseline blocks them too, the improvement is not coming from memory.
 - **Decision rows from before migration 0002** have no `block_reason`, so a return blocked in such a run is reported as "reason not recorded" and does not count.
 - **"Caught earlier"** is still printed for information: the returning campaign needed strictly fewer of its own events before its first escalation than its original did. An original caught on its very first event cannot be beaten, which is why it is not gated.
 

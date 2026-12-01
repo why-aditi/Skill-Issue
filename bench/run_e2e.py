@@ -9,12 +9,15 @@ Definitions on top of bench/score.py (docs/methodology.md, "Acceptance threshold
 - Benign account = a user with no attack event. "Benign blocks" = such users with a BLOCK;
   "benign escalated" = such users with STEP_UP or BLOCK.
 - A returning campaign is "stopped by memory" when all of these hold:
-  1. its original was not blocked (no BLOCK on the original's victims during the original);
+  1. its original was not blocked (no BLOCK on the original's victims during the original), or every
+     BLOCK on the original was memory's doing within it: the fingerprint reason, on a fingerprint
+     learned in this run from another victim of the same original (a fraud ring);
   2. the return got a BLOCK on one of its victims before its takeover point;
   3. that BLOCK's recorded policy reason is the promoted High-band fingerprint (not money movement);
   4. one of that BLOCK's matched fingerprints was learned in this run from a case on the original's
      victims (patterns.source_case_ids -> cases of this run);
-  5. in the baseline (no-Meko) run, the same return was not blocked.
+  5. in the baseline (no-Meko) run, the same return was not blocked (nor, under 1's second branch,
+     the original).
 - "Caught earlier" (fewer of its own events before the first escalation than its original) is still
   reported for information; it cannot be beaten when the original is caught at its first event.
 
@@ -68,12 +71,18 @@ class ReturnResult:
     fingerprint_ids: tuple[str, ...] = ()  # that BLOCK's fingerprints learned from the original
     baseline_action: str | None = None  # return_action in the baseline run
     has_baseline: bool = False
+    # Every BLOCK on the original was memory's doing within the original itself: the fingerprint reason,
+    # on a fingerprint learned in this run from ANOTHER victim of the same original (a fraud ring).
+    original_blocked_by_memory: bool = False
+    baseline_original_action: str | None = None  # original_action in the baseline run
 
     def failed_rules(self) -> list[str]:
         """Why this return does not count as stopped by memory (empty: it counts)."""
         out = []
-        if self.original_action == "BLOCK":
-            out.append("original already blocked")
+        if self.original_action == "BLOCK" and not self.original_blocked_by_memory:
+            out.append("original already blocked, and not by a fingerprint learned from its own victims")
+        if self.original_blocked_by_memory and self.has_baseline and self.baseline_original_action == "BLOCK":
+            out.append("baseline blocked the original too")
         if self.return_action != "BLOCK":
             out.append(f"return got {self.return_action or 'nothing'} before takeover, not BLOCK")
         elif self.return_reason is None:
@@ -175,6 +184,11 @@ def score_return(
     def learned(d: Dec) -> tuple[str, ...]:
         return tuple(p for p in d.pattern_ids if pattern_users.get(p, set()) & o_victims)
 
+    def learned_from_others(d: Dec) -> bool:  # within the original: from a victim other than d's
+        return any(pattern_users.get(p, set()) & (o_victims - {d.user_id}) for p in d.pattern_ids)
+
+    o_blocks = [d for d in o_decs if d.action == "BLOCK"]
+
     best = next((d for d in blocks if d.block_reason == FINGERPRINT_REASON and learned(d)), None)
     best = best or next((d for d in blocks if d.block_reason == FINGERPRINT_REASON), None)
     best = best or next((d for d in blocks if d.block_reason), None) or (blocks[0] if blocks else None)
@@ -185,6 +199,9 @@ def score_return(
         return_action=_strongest(r_decs),
         return_reason=best.block_reason if best else None,
         fingerprint_ids=learned(best) if best else (),
+        original_blocked_by_memory=bool(o_blocks) and all(
+            d.block_reason == FINGERPRINT_REASON and learned_from_others(d) for d in o_blocks
+        ),
     )
 
 
@@ -233,10 +250,18 @@ def with_baseline(r: E2EResult, b: E2EResult) -> E2EResult:
     """Attach the baseline (no-Meko) run: per-return baseline action and benign escalations."""
     if b.mode != "baseline":
         raise ValueError(f"run {b.run_id} is a {b.mode!r} run, not a baseline run")
-    base = {x.return_id: x.return_action for x in b.returns}
+    base = {x.return_id: x for x in b.returns}
     return replace(
         r,
-        returns=[replace(x, baseline_action=base.get(x.return_id), has_baseline=True) for x in r.returns],
+        returns=[
+            replace(
+                x,
+                baseline_action=bx.return_action if (bx := base.get(x.return_id)) else None,
+                baseline_original_action=bx.original_action if bx else None,
+                has_baseline=True,
+            )
+            for x in r.returns
+        ],
         baseline_run_id=b.run_id,
         baseline_benign_escalated=b.benign_escalated,
     )
@@ -356,7 +381,9 @@ def _return_line(x: ReturnResult) -> str:
     reason = f" [{x.return_reason or 'reason not recorded'}{fps}]" if x.return_action == "BLOCK" else ""
     base = f"; baseline {x.baseline_action or 'nothing'}" if x.has_baseline else ""
     verdict = "OK" if x.stopped_by_memory else "no: " + "; ".join(x.failed_rules())
-    return (f"    {x.return_id}: original {x.original_action or 'nothing'} -> return "
+    within = " (memory, within the original)" if x.original_blocked_by_memory else ""
+    orig = (x.original_action or "nothing") + within
+    return (f"    {x.return_id}: original {orig} -> return "
             f"{x.return_action or 'nothing'}{reason}{base}  {verdict}")
 
 
