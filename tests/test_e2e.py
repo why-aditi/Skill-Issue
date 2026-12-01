@@ -320,3 +320,48 @@ async def test_block_reason_persisted_and_scored_from_db(test_db: Engine) -> Non
     x = r.returns[0]
     assert x.fingerprint_ids == ("fp_cs01",) and x.baseline_action == "STEP_UP" and r.returning_stopped == 1
     assert "fp_cs01 from cs_01" in report(r, gate_failures(r), "gate")
+
+
+# fraud ring: the original hits u_a then u_f; the second victim is blocked on what the first taught
+RING = [
+    _ev(1, 1, "u_a", "fr_01"), _ev(2, 2, "u_a", "fr_01"), _ev(3, 4, "u_f", "fr_01"),
+    _ev(4, 5, "u_f", "fr_01", takeover=True),
+    _ev(5, 25, "u_b", "fr_01r"), _ev(6, 27, "u_b", "fr_01r", takeover=True),
+]
+
+
+def _ring(decs: list[Dec], learned: dict[str, set[str]], mode: str = "meko") -> E2EResult:
+    return evaluate(f"r_{mode}", RING, decs, 3, returns={"fr_01r": "fr_01"}, pattern_users=learned, mode=mode)
+
+
+def test_fraud_ring_original_blocked_by_its_own_memory_counts() -> None:
+    decs = [_d("u_a", "STEP_UP", 1), _d("u_f", "BLOCK", 4, FP, "fp_fr"), _d("u_b", "BLOCK", 25, FP, "fp_fr")]
+    r = _ring(decs, {"fp_fr": {"u_a"}})  # learned from u_a, used to block u_f, then the return
+    x = _only(r)
+    assert x.original_action == "BLOCK" and x.original_blocked_by_memory and x.stopped_by_memory
+    assert "original BLOCK (memory, within the original) -> return BLOCK" in report(r, [], "t")
+
+    base = _ring([_d("u_a", "STEP_UP", 1), _d("u_f", "BLOCK", 4, MONEY), _d("u_b", "STEP_UP", 25)], {},
+                 mode="baseline")
+    assert _only(with_baseline(r, base)).failed_rules() == ["baseline blocked the original too"]
+
+
+@pytest.mark.parametrize(
+    "learned",
+    [
+        {"fp_fr": {"u_f"}},  # learned only from the victim it blocked: not carried from another victim
+        {"fp_fr": set()},  # not learned in this run (left in Meko by an earlier one)
+    ],
+)
+def test_original_block_not_from_its_own_memory_does_not_count(learned: dict[str, set[str]]) -> None:
+    decs = [_d("u_a", "STEP_UP", 1), _d("u_f", "BLOCK", 4, FP, "fp_fr"), _d("u_b", "BLOCK", 25, FP, "fp_fr")]
+    x = _only(_ring(decs, learned))
+    assert not x.original_blocked_by_memory and not x.stopped_by_memory
+    assert any("original already blocked" in f for f in x.failed_rules())
+
+
+def test_original_with_a_money_block_does_not_count() -> None:
+    decs = [_d("u_a", "BLOCK", 2, MONEY), _d("u_f", "BLOCK", 4, FP, "fp_fr"),
+            _d("u_b", "BLOCK", 25, FP, "fp_fr")]
+    # every block on the original must be memory's doing
+    assert not _only(_ring(decs, {"fp_fr": {"u_a"}})).original_blocked_by_memory
