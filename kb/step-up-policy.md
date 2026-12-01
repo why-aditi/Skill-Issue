@@ -44,7 +44,7 @@ See the false-positive guide for benign patterns that fit this description.
 Decisions are per case, but an account can escalate:
 - After STEP_UP, if the next event is a new payee or transfer from the same infrastructure, the next case should BLOCK.
 - After ALLOW, a later contact change or large transfer opens a new case with fresh evidence. Do not carry the earlier ALLOW forward as proof of innocence.
-- A confirmed attacker fingerprint matching at the first probe justifies acting before money moves: STEP_UP on the first success from that infrastructure, BLOCK on payee add.
+- A promoted (confirmed) attacker fingerprint matching at the High band justifies BLOCK at the first event from that infrastructure, before any money moves. Do not wait for the payee add: an account gets one case per 24 hours, so a STEP_UP now means no second case when the payee is added. A fingerprint at the Mid band, or a draft at any band, is STEP_UP.
 
 ## Timing: act at the earliest safe point
 
