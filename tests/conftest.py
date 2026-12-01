@@ -11,3 +11,11 @@ os.environ.setdefault("MEKO_DATAPACK_PREFIX", "si")
 
 def pytest_configure(config: pytest.Config) -> None:
     config.addinivalue_line("markers", "live: hits the real Meko Cloud API (opt-in: MEKO_LIVE=1)")
+
+
+@pytest.fixture(autouse=True)
+def _fresh_case_analyst_caches() -> None:
+    """The Case Analyst caches retrieval per run id; tests reuse run ids like "r1" across fake Mekos."""
+    from agents.case_analyst import clear_retrieval_caches
+
+    clear_retrieval_caches()

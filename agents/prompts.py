@@ -62,10 +62,18 @@ def _event_line(e: Event) -> str:
     return f"- [{e.event_id}] " + json.dumps(d, separators=(",", ":"), default=str)
 
 
+def _fingerprint_text(text: str) -> str:
+    """Fingerprint text without its `response:` line. The action is set by the policy above and the
+    playbooks; fingerprints promoted before Dec 2026 still say "BLOCK on payee add" and cannot be
+    edited once promoted, so the line is dropped here rather than in Meko."""
+    return "\n".join(ln for ln in text.splitlines() if not ln.strip().lower().startswith("response:"))
+
+
 def _ev_line(x: Evidence) -> str:
     if x.kind == "fingerprint":
         status = "promoted" if x.promoted else "draft"
-        return f"- [{x.id}] band={x.band} match={x.score or 0:.2f} status={status} :: {_one_line(x.text)}"
+        text = _one_line(_fingerprint_text(x.text))
+        return f"- [{x.id}] band={x.band} match={x.score or 0:.2f} status={status} :: {text}"
     return f"- [{x.id}] {_one_line(x.text)}"
 
 

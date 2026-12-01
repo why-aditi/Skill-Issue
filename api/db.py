@@ -110,6 +110,8 @@ class Decision(Base):
     tokens_in: Mapped[int] = mapped_column(Integer, default=0)
     tokens_out: Mapped[int] = mapped_column(Integer, default=0)
     latency_ms: Mapped[int] = mapped_column(Integer, default=0)
+    block_reason: Mapped[str | None] = mapped_column(String)  # BLOCK only: the policy rule that allowed it
+    matched_pattern_ids: Mapped[list[str]] = mapped_column(ARRAY(Text), default=list)  # promoted, High band
 
 
 class Pattern(Base):

@@ -207,7 +207,7 @@ def finalize_db(
     from bench.run_e2e import _load
     from sim.replayer import load_events
 
-    decs, _ = _load(run_id)
+    decs, *_ = _load(run_id)
     agreement = decision_agreement(load_events(), decs)
     with SessionLocal() as s:
         bad = s.execute(
@@ -262,6 +262,7 @@ async def run_seed(condition: str, seed: int, router: Any, results_dir: Path = R
         "caught": r.caught,
         "total_campaigns": r.total_campaigns,
         "returning_earlier": r.returning_earlier,
+        "returning_stopped": r.returning_stopped,
         "benign_blocked": r.benign_blocked,
         "benign_escalated": r.benign_escalated,
         "metrics": [*map(list, r.metrics), ["decision_agreement", agreement, None]],

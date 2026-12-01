@@ -41,7 +41,7 @@ List the linked account cases or signal ids in evidence_ids so the explain view 
 ## Returning attackers: the collective-memory case
 
 Confirmed attackers reuse infrastructure on new victims days later: the same ASN, IP /24 prefix, UA family, device fingerprint and timing habits. Promoted attacker fingerprints in si-patterns capture this. When a fingerprint matches:
-- High band (0.75 or above): the signal agents add a boost of 0.35 x match quality. Treat it as a confirmed attacker. STEP_UP at the first probe, BLOCK on any contact change, payee add or transfer.
+- High band (0.75 or above): the signal agents add a boost of 0.35 x match quality. Treat it as a confirmed attacker. If the fingerprint is promoted, BLOCK at the first probe; do not wait for a contact change, payee add or transfer, because the account gets no second case within 24 hours. A draft at the High band is STEP_UP.
 - Mid band (0.50-0.75): boost 0.15 x match quality. STEP_UP and cite the fingerprint as supporting evidence.
 - Below 0.50: no boost. Do not rely on the match.
 The goal is to stop the returning attacker at the first probe, before any takeover, instead of waiting for the old sequence to replay.

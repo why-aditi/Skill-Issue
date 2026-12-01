@@ -233,6 +233,14 @@ def _publish(bus: EventBus | None, name: str, payload: PatternOut | SelfLearnOut
 
 
 # ---- drafting -----------------------------------------------------------------
+# The `response` line is policy, not something to learn per campaign: it must agree with the code-level
+# BLOCK rule (case_analyst.block_reason) and kb/step-up-policy.md, and the analyst reads it in the
+# fingerprint text. The old LLM-written / template line "STEP_UP on first success; BLOCK on payee add"
+# steers returning attackers to STEP_UP, and an account gets one case per 24 h, so the payee add
+# usually gets no case of its own.
+RESPONSE = ("Once promoted: BLOCK at the first event from this infrastructure at the High band; "
+            "STEP_UP at the Mid band. As a draft: supporting evidence for STEP_UP only.")
+
 DRAFT_SYSTEM = (
     "You are the Pattern Librarian of a bank's fraud team. From one confirmed account-takeover case, "
     "write a reusable attacker fingerprint so signal agents can recognise the same attacker next time. "
@@ -251,9 +259,8 @@ def _draft_prompt(skeleton: FingerprintDraft, events: Sequence[Event]) -> list[d
     lines = "\n".join(_event_line(e, evs[0].ts) for e in evs) if evs else "(no events)"
     user = (
         "Fill in `type` (snake_case campaign type, e.g. credential_stuffing, sim_swap, fraud_ring, "
-        "phishing), `behaviour` (one line: the event sequence with counts and time windows) and "
-        "`response` (one line: when to STEP_UP and when to BLOCK) in this JSON object. Keep every "
-        "other field exactly as given.\n"
+        "phishing) and `behaviour` (one line: the event sequence with counts and time windows) in "
+        "this JSON object. Keep every other field exactly as given.\n"
         f"{skeleton.model_dump_json()}\n\nCase events, oldest first:\n{lines}"
     )
     return [{"role": "system", "content": DRAFT_SYSTEM}, {"role": "user", "content": user}]
@@ -262,7 +269,7 @@ def _draft_prompt(skeleton: FingerprintDraft, events: Sequence[Event]) -> list[d
 async def _draft(
     skeleton: FingerprintDraft, events: Sequence[Event], llm: LLMClient, run_id: str
 ) -> FingerprintDraft:
-    fixed = skeleton.model_dump(exclude={"type", "behaviour", "response"})
+    fixed = skeleton.model_dump(exclude={"type", "behaviour"})  # response stays RESPONSE
     try:
         res = await llm.complete(
             _draft_prompt(skeleton, events),
@@ -281,7 +288,7 @@ async def _draft(
             update={
                 "type": "account_takeover",
                 "behaviour": f"event sequence: {kinds or 'unknown'}",
-                "response": "STEP_UP on first success from this infrastructure; BLOCK on payee add",
+                "response": RESPONSE,
             }
         )
     pid = _new_pattern_id(d.type)
@@ -352,7 +359,7 @@ async def on_confirmed_case(
         first_seen_day=min((e.day for e in sus), default=1),
         infrastructure=infra,
         behaviour="",
-        response="",
+        response=RESPONSE,
         evidence_case_ids=[c.case_id],
         attack_ip_flag=attack_ip,
     )

@@ -110,6 +110,10 @@ class DecisionRecord(_Frozen):
     case_id: str
     run_id: str
     decision: CaseDecision
+    # BLOCK only: which case_analyst.block_reason rule allowed it (None for ALLOW / STEP_UP).
+    block_reason: str | None = None
+    # Promoted fingerprints the analyst saw at the High band, whatever the action.
+    matched_pattern_ids: list[str] = Field(default_factory=list)
     llm_error: bool = False  # True -> decision is the STEP_UP fallback (§7.5 guardrail)
     decided_at: datetime
     meko_conversation_id: str | None = None
