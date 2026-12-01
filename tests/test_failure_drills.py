@@ -109,7 +109,9 @@ def test_meko_slow_search_still_decides() -> None:
     assert t.technical["retrieval_error"] is True
     assert any("Meko retrieval failed or timed out" in s for s in t.steps_considered)
     assert t.cost["meko_searches"] == 0
-    assert {e.source_kind for e in t.evidence} <= {"event"}  # nothing retrieved, nothing invented
+    # the search returned nothing; only events and listed fingerprints (not a search) can be cited
+    assert {e.source_kind for e in t.evidence} <= {"event", "signal", "fingerprint"}
+    assert not {e.source_kind for e in t.evidence} & {"playbook"}
 
 
 def test_bad_json_twice_steps_up_with_llm_error() -> None:
@@ -137,13 +139,13 @@ def test_empty_search_decides_without_inventing_evidence() -> None:
             prompts.append("\n".join(m["content"] for m in messages))
             return {**STEP_UP, "evidence_ids": ["fp_cs02"]}  # cites a fingerprint it was never shown
 
-        return meko, await run(FakeLLM(answer), meko), prompts
+        return meko, await run(FakeLLM(answer), meko, prior_signals=[]), prompts  # no signals this run
 
     meko, rec, prompts = asyncio.run(go())
     assert rec.decision.action == "STEP_UP" and not rec.llm_error
     assert "ev_3" in prompts[0]  # decided from the gathered events
     t = trace_of(meko, rec)
-    assert t.technical["retrieval_error"] is False and t.cost["meko_searches"] == 3
+    assert t.technical["retrieval_error"] is False and t.cost["meko_searches"] == 1  # playbooks only
     assert any("No matching attacker fingerprints or prior signals" in s for s in t.steps_considered)
     assert "fp_cs02" not in evidence_ids(t)  # an unknown id is dropped, not shown as evidence
     assert evidence_ids(t) <= {"ev_1", "ev_2", "ev_3"}  # only gathered events, if anything

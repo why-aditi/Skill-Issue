@@ -104,7 +104,22 @@ def tools(logger: MemoryCallLog) -> list[str]:
     return [r.tool for r in logger.records]
 
 
+def _signal(user: str, event_id: str, final: float, features: dict[str, Any]) -> Signal:
+    score = Score(base=final, boost=0.0, final=final, features=features)
+    scored = ScoredEvent(run_id="r1", event_id=event_id, user_id=user, agent="login_sentinel",
+                         ts=EVENTS[1].ts, day=3, score=score)
+    return Signal(scored=scored, summary="6 failed", meko_memory_id=f"mem_{event_id}")
+
+
+# This run's signals, as the pipeline passes them (Meko mode no longer searches si-signals).
+PRIOR = [
+    _signal(UID, "ev_2", 0.72, {"new_asn": 64512, "ua": "HeadlessChrome/Linux"}),
+    _signal("u_9", "ev_9", 0.5, {"x": 1}),  # another account: must not reach this case
+]
+
+
 async def run(llm: FakeLLM, meko: FakeMeko | None, mode: str = "meko", **kw: Any) -> Any:
+    kw.setdefault("prior_signals", PRIOR)
     return await decide_case(
         CASE,
         mode=mode,  # type: ignore[arg-type]
@@ -130,7 +145,11 @@ async def test_valid_decision_path() -> None:
     prompt = "\n".join(m["content"] for m in call["messages"])
     assert "json" in prompt and est_tokens(call["messages"]) <= 6000
     assert "fp_cs02" in prompt and "status=promoted" in prompt and "u_9" not in prompt
-    assert tools(logger).count("context_search") == 3  # signals; patterns; playbooks
+    assert tools(logger).count("context_search") == 1  # playbooks only
+    assert tools(logger).count("memory_get_all") == 2  # promoted list + drafts
+    assert "mem_ev_2" in prompt  # the account's signal from this run
+    # the seeded fingerprint says "BLOCK on payee add"; that legacy response line is not shown
+    assert "payee add" not in prompt
     assert "track_token_usage" in tools(logger)
     conv = await meko.conversation_get(rec.meko_conversation_id)
     steps = [m.metadata["step"] for m in conv.messages]
@@ -250,14 +269,6 @@ async def test_baseline_truncates_oldest_first_and_flags(monkeypatch: pytest.Mon
     assert rec.meko_conversation_id is None
 
 
-def test_signal_filter_matches_exact_user_only() -> None:
-    from agents.case_analyst import is_users_signal
-
-    assert is_users_signal("RISK SIGNAL | user=u_12 | agent=device", "u_12")
-    assert not is_users_signal("RISK SIGNAL | user=u_123 | agent=device", "u_12")
-    assert not is_users_signal("RISK SIGNAL | user=u_1 | agent=device", "u_12")
-
-
 def _ev(id_: str, kind: str, text: str, **kw: Any) -> Any:
     from agents.prompts import Evidence
 
@@ -307,7 +318,13 @@ async def test_slow_meko_search_hits_deadline(monkeypatch: pytest.MonkeyPatch) -
     monkeypatch.setattr(ca, "SEARCH_DEADLINE_S", 0.05)
     monkeypatch.setattr(meko, "context_search", hang)
     rec = await run(FakeLLM([BLOCK]), meko)
-    assert rec.decision.action == "STEP_UP"  # no evidence reached the analyst, so BLOCK is not allowed
+    # the playbook search timed out, but the listed promoted fingerprint still reached the analyst
+    assert rec.decision.action == "BLOCK" and rec.block_reason == ca.FINGERPRINT_REASON
+
+    ca.clear_retrieval_caches()
+    monkeypatch.setattr(meko, "memory_get_all", hang)
+    rec = await run(FakeLLM([BLOCK]), meko)
+    assert rec.decision.action == "STEP_UP"  # no fingerprint reached the analyst, so BLOCK is not allowed
 
 
 async def test_promoted_fingerprint_found_without_search(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -346,3 +363,16 @@ async def test_draft_fingerprints_scored_by_infra_overlap_not_search_score() -> 
     prompt = "\n".join(m["content"] for m in llm.calls[0]["messages"])
     assert "fp_noise" not in prompt
     assert "fp_two" in prompt and "fp_cs02" in prompt
+
+
+async def test_retrieval_is_cached_per_run_day_and_query() -> None:
+    meko, logger = await seeded()
+    later = CASE.model_copy(update={"case_id": "c_002", "opened_at": T0 + timedelta(minutes=20)})
+    for c in (CASE, later):
+        await decide_case(c, mode="meko", cfg=CFG, meko=meko, llm=FakeLLM([BLOCK]), store=Store(EVENTS),
+                          run_id="r1", prior_signals=PRIOR)
+    # same run, sim day, query and sim hour: one playbook search and one fingerprint listing in total
+    assert tools(logger).count("context_search") == 1 and tools(logger).count("memory_get_all") == 2
+    await decide_case(CASE.model_copy(update={"case_id": "c_003"}), mode="meko", cfg=CFG, meko=meko,
+                      llm=FakeLLM([BLOCK]), store=Store(EVENTS), run_id="r2", prior_signals=PRIOR)
+    assert tools(logger).count("context_search") == 2  # another run never reuses r1's entries

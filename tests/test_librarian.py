@@ -60,6 +60,8 @@ async def test_new_draft_is_private_and_queued() -> None:
         asn=64512, ip_prefix="185.22.14.0/24", ua_family="HeadlessChrome/Linux", device_fp="d_bot1"
     )
     assert d.evidence_case_ids == ["c_001"] and d.type == "credential_stuffing"
+    # The response line is policy, not the LLM's: its "BLOCK on payee add" reply is overridden.
+    assert d.response == librarian.RESPONSE and "payee add" not in d.memory_text()
     call = s["llm"].calls[0]
     assert (call["model_tier"], call["temperature"], call["json_mode"]) == ("large", 0.2, True)
     assert "json" in " ".join(m["content"] for m in call["messages"]).lower()
@@ -173,6 +175,7 @@ async def test_llm_failure_falls_back_to_template_draft() -> None:
 
     d = await on_confirmed_case("c_001", **{**s["kw"], "llm": FakeLLM(boom)})
     assert d is not None and d.type == "account_takeover" and d.infrastructure.asn == 64512
+    assert d.response == librarian.RESPONSE
 
 
 async def test_baseline_unknown_case_and_field_identity() -> None:

@@ -1,9 +1,9 @@
 """Case Analyst (LLM, decides) - spec §7.5. LangGraph: gather -> retrieve -> decide -> record.
 
 - gather: user profile + recent events (ProfileStore; 48 h in Meko mode, the whole history in baseline).
-- retrieve: Meko mode -> context_search si-signals for the account, si-patterns (drafts, by the latest
-  login's infra) and si-playbooks (top 3 features), plus the promoted fingerprint list matched locally
-  on that infra (Meko search never returns promoted memories).
+- retrieve: Meko mode -> this run's signals for the account (in process), every fingerprint in
+  si-patterns (promoted list + drafts, listed once per sim hour) matched locally on the latest login's
+  infra, and ONE context_search on si-playbooks (top 3 features), cached per run, sim day and query.
   Baseline mode -> no Meko search: every prior signal and the full kb/ text (§11).
 - decide: ONE `llm.complete(json_mode=True, schema=CaseDecision)` (the router does the one repair
   retry). Invalid output / LLM down -> `fallback` forces STEP_UP with llm_error (never ALLOW).
@@ -32,6 +32,7 @@ import re
 import time
 from collections.abc import Callable, Coroutine, Sequence
 from dataclasses import dataclass, field
+from datetime import datetime
 from pathlib import Path
 from typing import Annotated, Any, Literal, TypedDict, cast
 
@@ -48,11 +49,6 @@ from llm.models import LLMClient, LLMError, LLMOutputError
 from meko.client import MekoClient, MekoError
 from meko.models import Conversation, band, datapack
 
-
-def is_users_signal(text: str, user_id: str) -> bool:
-    """Exact `user=<id>` field match in a §6 signal line (so u_12 never picks up u_123's signals)."""
-    return re.search(rf"(?:^|\|)\s*user={re.escape(user_id)}\s*(?:\||$)", text) is not None
-
 log = logging.getLogger(__name__)
 
 Step = Literal["gather", "retrieve", "decide", "fallback", "record"]
@@ -67,6 +63,46 @@ PATTERN_PLAYBOOK_LIMIT = 10
 # Hard deadline per analyst context_search, retries included (MekoClient alone: 30 s x 4 tries).
 # ponytail: one env knob; per-datapack deadlines if real Meko latency differs a lot by datapack.
 SEARCH_DEADLINE_S = float(os.getenv("CASE_ANALYST_SEARCH_TIMEOUT_S", "8"))
+
+
+# Per-process retrieval caches (see `retrieve`). Keys start with the run id, so runs never share entries.
+_PLAYBOOKS: dict[tuple[str, str, str], list[Evidence]] = {}  # (run, sim date, query) -> passages
+_FINGERPRINTS: dict[tuple[str, int], list[tuple[Any, bool]]] = {}  # (run, sim-hour bucket) -> list
+
+
+def clear_retrieval_caches() -> None:
+    """Drop the playbook and fingerprint caches (tests; a long-lived process that reuses a run id)."""
+    _PLAYBOOKS.clear()
+    _FINGERPRINTS.clear()
+
+
+async def listed_fingerprints(
+    meko: MekoClient, run_id: str, at: datetime, cfg: AgentsConfig
+) -> list[tuple[Any, bool]]:
+    """(Fingerprint, promoted) for every fingerprint in si-patterns: the promoted list plus the
+    librarian's private drafts, read once per sim-hour bucket (pattern_cache.ttl_sim_hours) per run.
+    Listing is memory_get_all, not a search. A promoted entry wins over a draft with the same id."""
+    from agents.pipeline import fingerprint_of, promoted_fingerprints
+
+    key = (run_id, int(at.timestamp() // (3600 * cfg.pattern_cache.ttl_sim_hours)))
+    if key not in _FINGERPRINTS:
+        pack = datapack("patterns")
+        promoted = await asyncio.wait_for(promoted_fingerprints(meko, pack), SEARCH_DEADLINE_S)
+        drafts: list[Any] = []
+        page, pages = 1, 1
+        while page <= pages:
+            res = await asyncio.wait_for(
+                meko.memory_get_all(pack, page=page, page_size=100), SEARCH_DEADLINE_S
+            )
+            drafts += [fingerprint_of(r.memory_id, r.text, r.metadata) for r in res.memories
+                       if _FP_ID.search(r.text)]
+            pages, page = res.total_pages, page + 1
+        ids = {f.pattern_id for f in promoted}
+        for k in [k for k in _FINGERPRINTS if k[0] == run_id]:
+            del _FINGERPRINTS[k]  # keep only the current bucket per run
+        _FINGERPRINTS[key] = [(f, True) for f in promoted] + [(f, False) for f in drafts
+                                                              if f.pattern_id not in ids]
+    return _FINGERPRINTS[key]
 
 
 class ChaosKill(RuntimeError):
@@ -165,16 +201,6 @@ def _features(text: str) -> list[tuple[str, str]]:
 def _risk(text: str) -> float | None:
     m = _SCORE.search(text)
     return float(m.group(1)) if m else None
-
-
-def pattern_query(events: Sequence[Event]) -> str:
-    """si-patterns query: the latest login's infrastructure in exactly the signal agents' query shape
-    (agents.pipeline.pattern_query), so the analyst sees a fingerprint at the band they matched it at."""
-    from agents.pipeline import infra_of
-    from agents.pipeline import pattern_query as fingerprint_query
-
-    login = next((e for e in reversed(events) if e.type == "login"), events[-1] if events else None)
-    return fingerprint_query(infra_of(login) if login is not None else {})
 
 
 def playbook_query(signals: Sequence[Evidence], events: Sequence[Event], top: int) -> str:
@@ -466,73 +492,44 @@ def build_case_analyst(
             how = "baseline: raw history, every prior signal and the full playbook text (no Meko search)"
         elif m is not None:
             meko = m
-
-            async def search(query: str, packs: list[str], limit: int) -> Any:
-                call = meko.context_search(query, packs, limit=limit)
-                return await asyncio.wait_for(call, SEARCH_DEADLINE_S)
-
+            # Search budget (Meko Cloud counts retrievals; ~273 per full run before Dec 2026): one
+            # context_search per case at most, for playbooks, cached per run, sim day and query.
+            # Signals come from this run's in-process signals (what the si-signals search returned, minus
+            # other runs' leftovers). Fingerprints, drafts and promoted, are listed once per sim hour and
+            # matched locally on infra: context_search never returns promoted memories, and its
+            # similarity score rated the shared text template rather than the values (Nov 2026).
+            mine = [s for s in (ctx.prior_signals if ctx else ()) if s.scored.user_id == case.user_id]
+            signals = [_signal_evidence(s) for s in sorted(mine, key=lambda s: s.scored.ts)][-SIGNAL_LIMIT:]
             try:
-                res = await search(
-                    f"signals for {case.user_id} last {ca.gather_hours}h", [datapack("signals")], SIGNAL_LIMIT
-                )
-                searches += 1
-                signals = [
-                    Evidence(id=h.id, kind="signal", text=h.text, score=_risk(h.text))
-                    for h in res.hits
-                    if is_users_signal(h.text, case.user_id)
-                ]
-                if not signals and ctx and ctx.prior_signals:
-                    signals = [
-                        _signal_evidence(s) for s in ctx.prior_signals if s.scored.user_id == case.user_id
-                    ]
-                res2 = await search(pattern_query(events), [datapack("patterns")], PATTERN_PLAYBOOK_LIMIT)
-                searches += 1
-                res3 = await search(
-                    playbook_query(signals, events, ca.query_top_features),
-                    [datapack("playbooks")],
-                    ca.playbook_excerpts,
-                )
-                searches += 1
-                from agents.pipeline import (
-                    fingerprint_of,
-                    infra_of,
-                    match_fingerprints,
-                    promoted_fingerprints,
-                )
+                from agents.pipeline import infra_of, match_fingerprints
 
-                # Every fingerprint (draft or promoted) is scored by exact infra-field overlap with the
-                # latest real login (no fallback to another event type: it would match on fewer
-                # fields). Meko's similarity score is not used: every fingerprint shares one text
-                # template, so a draft scored High with none of its values matching (gate run Nov 2026).
                 login = next((e for e in reversed(events) if e.type == "login"), None)
                 infra = infra_of(login) if login is not None else {}
-
-                def evidence(fp: Any, promoted: bool) -> Evidence | None:
+                for fp, promoted in await listed_fingerprints(meko, state["run_id"], case.opened_at, cfg):
                     q = next((q for _, q in match_fingerprints([fp], infra)), 0.0)
-                    if band(q) not in ("high", "mid"):  # Low = one shared field: noise, not shown
-                        return None
-                    return Evidence(id=fp.pattern_id, kind="fingerprint", text=fp.text, score=q,
-                                    band=band(q), promoted=promoted)
-
-                for h in [*res2.hits, *res3.hits]:
-                    if h.datapack == datapack("patterns") and h.source == "memory":
-                        promoted = bool(h.metadata.get("promoted") or h.metadata.get("status") == "promoted")
-                        if ev := evidence(fingerprint_of(h.id, h.text, h.metadata), promoted):
-                            patterns.append(ev)
-                    elif h.datapack == datapack("playbooks") and len(playbooks) < ca.playbook_excerpts:
-                        playbooks.append(Evidence(id=h.id, kind="playbook", text=h.text, score=h.score))
-                # Promoted fingerprints never come back from context_search (live Meko, Nov 2026):
-                # list them instead. A promoted entry replaces a search hit with the same id.
-                listing = promoted_fingerprints(meko, datapack("patterns"))
-                listed = await asyncio.wait_for(listing, SEARCH_DEADLINE_S)
-                promoted_evs = [ev for f in listed if (ev := evidence(f, True))]
-                ids = {p.id for p in promoted_evs}
-                patterns = [p for p in patterns if p.id not in ids] + promoted_evs
+                    if band(q) in ("high", "mid"):  # Low = one shared field: noise, not shown
+                        patterns.append(Evidence(id=fp.pattern_id, kind="fingerprint", text=fp.text,
+                                                 score=q, band=band(q), promoted=promoted))
                 patterns = sorted(patterns, key=lambda p: -(p.score or 0.0))[:PATTERN_PLAYBOOK_LIMIT]
+                query = playbook_query(signals, events, ca.query_top_features)
+                key = (state["run_id"], case.opened_at.date().isoformat(), query)
+                if key not in _PLAYBOOKS:
+                    res = await asyncio.wait_for(
+                        meko.context_search(query, [datapack("playbooks")], limit=ca.playbook_excerpts),
+                        SEARCH_DEADLINE_S,
+                    )
+                    searches += 1
+                    _PLAYBOOKS[key] = [
+                        Evidence(id=h.id, kind="playbook", text=h.text, score=h.score)
+                        for h in res.hits
+                        if h.datapack == datapack("playbooks")
+                    ][: ca.playbook_excerpts]
+                playbooks = list(_PLAYBOOKS[key])
             except (MekoError, TimeoutError) as exc:
                 log.warning("case %s: retrieval failed: %s", case.case_id, exc or type(exc).__name__)
                 error = True
-            how = f"{searches} context_search call(s) (si-signals; si-patterns; si-playbooks) + promoted list"
+            how = (f"{searches} context_search call(s) (si-playbooks; 0 = cached), this run's signals, "
+                   "and the listed fingerprints matched on infra")
         else:
             how = "no Meko client: no retrieval"
         out = {
