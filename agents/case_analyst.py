@@ -210,17 +210,27 @@ _AGENT = re.compile(r"\bagent=(\w+)")
 STRONG_SIGNAL = 0.4  # §6/§7: the signal-write threshold
 
 
+FINGERPRINT_REASON = "promoted fingerprint at High band"
+MONEY_REASON = "money movement after strong signals from independent agents"
+
+
+def promoted_high_ids(patterns: Sequence[Evidence]) -> list[str]:
+    """Ids of the promoted fingerprints the analyst saw at the High band (sorted, deduplicated)."""
+    return sorted({p.id for p in patterns if p.promoted and p.band == "high"})
+
+
 def block_reason(patterns: Sequence[Evidence], signals: Sequence[Evidence]) -> str | None:
     """Why BLOCK is allowed (kb/step-up-policy.md, prompts.SYSTEM), or None. Enforced in code because
     the prompt alone does not bind the LLM: a promoted fingerprint at High band, OR money movement
-    (a transaction signal) on top of strong signals from at least two independent agents."""
-    if any(p.promoted and p.band == "high" for p in patterns):
-        return "promoted fingerprint at High band"
+    (a transaction signal) on top of strong signals from at least two independent agents.
+    The fingerprint reason wins when both hold; it is the one the bench credits to memory."""
+    if promoted_high_ids(patterns):
+        return FINGERPRINT_REASON
     agents = {
         m.group(1) for s in signals if (s.score or 0.0) >= STRONG_SIGNAL and (m := _AGENT.search(s.text))
     }
     if "transaction" in agents and len(agents) >= 2:
-        return "money movement after strong signals from independent agents"
+        return MONEY_REASON
     return None
 
 
@@ -646,10 +656,15 @@ def build_case_analyst(
         case, decision = state["case"], state.get("decision")
         assert decision is not None  # route/fallback guarantee a decision before record
         conv = state.get("conversation_id")
+        patterns, signals = state.get("pattern_matches", []), state.get("signals", [])
         rec = DecisionRecord(
             case_id=case.case_id,
             run_id=state["run_id"],
             decision=decision,
+            # Scoring needs the policy reason and the fingerprint behind a BLOCK (bench/run_e2e.py).
+            # The promoted High-band ids are kept for every action, so a STEP_UP that had one shows up.
+            block_reason=block_reason(patterns, signals) if decision.action == "BLOCK" else None,
+            matched_pattern_ids=promoted_high_ids(patterns),
             llm_error=state.get("llm_error", False),
             decided_at=case.opened_at,  # simulated time: the case opens on the triggering event
             meko_conversation_id=conv,
@@ -725,6 +740,8 @@ def _write_decision_row(db: Callable[[], Any], rec: DecisionRecord) -> None:
                     tokens_in=rec.tokens_in,
                     tokens_out=rec.tokens_out,
                     latency_ms=rec.latency_ms,
+                    block_reason=rec.block_reason,
+                    matched_pattern_ids=list(rec.matched_pattern_ids),
                 )
             )
             if (row := s.get(CaseRow, rec.case_id)) is not None and row.status == "open":

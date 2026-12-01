@@ -36,6 +36,8 @@ class Dec:
     action: str
     decided_at: datetime
     latency_ms: int = 0
+    block_reason: str | None = None  # decisions.block_reason (BLOCK only; None on rows from before 0002)
+    pattern_ids: tuple[str, ...] = ()  # decisions.matched_pattern_ids: promoted High-band fingerprints
 
 
 @dataclass(frozen=True)
