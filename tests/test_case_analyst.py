@@ -122,6 +122,8 @@ async def test_valid_decision_path() -> None:
     llm = FakeLLM([BLOCK])
     rec = await run(llm, meko)
     assert rec.decision.action == "BLOCK" and not rec.llm_error
+    # recorded for scoring: the policy rule that allowed the BLOCK and the fingerprint behind it
+    assert rec.block_reason == case_analyst.FINGERPRINT_REASON and rec.matched_pattern_ids == ["fp_cs02"]
     assert llm.call_count == 1
     call = llm.calls[0]
     assert call["json_mode"] and call["purpose"] == "case_analyst"
@@ -228,6 +230,7 @@ async def test_baseline_mode_makes_no_context_search() -> None:
     )
     # baseline has no fingerprints and no money signal, so the code-level policy check downgrades BLOCK
     assert rec.decision.action == "STEP_UP" and "Policy check" in rec.decision.steps_considered[-1]
+    assert rec.block_reason is None and rec.matched_pattern_ids == []
     assert "context_search" not in tools(logger)
     prompt = llm.calls[0]["messages"][1]["content"]
     assert "ev_1" in prompt  # 100 h old: full history, not the 48 h window
@@ -259,6 +262,19 @@ def _ev(id_: str, kind: str, text: str, **kw: Any) -> Any:
     from agents.prompts import Evidence
 
     return Evidence(id=id_, kind=kind, text=text, **kw)  # type: ignore[arg-type]
+
+
+def test_block_reason_names_the_rule_and_prefers_the_fingerprint() -> None:
+    from agents.case_analyst import block_reason, promoted_high_ids
+
+    promoted = _ev("fp_p", "fingerprint", "ATTACKER FINGERPRINT fp_p", band="high", promoted=True)
+    mid = _ev("fp_m", "fingerprint", "ATTACKER FINGERPRINT fp_m", band="mid", promoted=True)
+    login = _ev("s1", "signal", "RISK SIGNAL | user=u | agent=login_sentinel | score=0.70", score=0.7)
+    txn = _ev("s2", "signal", "RISK SIGNAL | user=u | agent=transaction | score=0.60", score=0.6)
+    assert block_reason([promoted, mid], [login, txn]) == case_analyst.FINGERPRINT_REASON
+    assert block_reason([mid], [login, txn]) == case_analyst.MONEY_REASON
+    assert block_reason([mid], [login]) is None
+    assert promoted_high_ids([mid, promoted, promoted]) == ["fp_p"]
 
 
 def test_block_policy_enforced_in_code() -> None:

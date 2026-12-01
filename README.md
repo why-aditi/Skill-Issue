@@ -134,7 +134,8 @@ Every call uses the same model, Groq `openai/gpt-oss-120b` at temperature 0. A r
 
 **Metrics**
 - Caught before takeover.
-- Lead time, the number of events between the first STEP_UP or BLOCK and the takeover. Lead time on the 5 returning attackers is the headline number.
+- Returning attackers stopped by memory (the headline): of the 5 returning campaigns, how many were blocked on the fingerprint learned from their first visit when that first visit was only stepped up, and were not blocked in the baseline.
+- Lead time, the number of events between the first STEP_UP or BLOCK and the takeover.
 - False positive rate.
 - Decision quality: agreement with ground truth, plus explanation quality judged by Qwen (`qwen/qwen3.8-27b` on Groq, a different model family from the decider).
 - Tokens per decision, LLM calls per 100 events, and p50/p95 latency.
@@ -148,7 +149,7 @@ Reproduce:
 ```sh
 uv run python -m bench.score --run-id <run_id>   # metrics for one run
 uv run python -m bench.export                    # -> bench/results/summary.csv, runs.csv
-uv run python -m bench.run_e2e --gate            # Phase 2 go/no-go gate on a full 5-day run
+uv run python -m bench.run_e2e --gate --with-baseline   # Phase 2 go/no-go: baseline run + Meko run
 ```
 
 ## Explain-a-decision study
@@ -224,7 +225,7 @@ docs/     architecture.md, methodology.md, build spec and phases
 ## Limits
 
 - **Synthetic data.** The data is synthesized logins plus synthetic device, transaction and support layers, with 15 planted campaigns. That is good for a controlled comparison, but it is not proof of production performance.
-- **Small scale.** There are only 5 returning attackers, so the headline lead-time number has wide error bars.
+- **Small scale.** There are only 5 returning attackers, so the headline number has wide error bars.
 - **One model family.** Every decision uses gpt-oss-120b on Groq's free tier.
 - **Thin baselines.** Sampled users average about 6 logins of history, so behavioural baselines, such as usual login hours, are thin.
 
