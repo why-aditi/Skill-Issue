@@ -763,11 +763,20 @@ async def test_decision_contract(c: Golden, monkeypatch: pytest.MonkeyPatch) -> 
 
 def test_system_prompt_carries_the_blocking_guardrails() -> None:
     """Policy the golden decisions rely on lives in the system prompt (kb/step-up-policy.md)."""
-    assert "Prefer STEP_UP when unsure" in SYSTEM
+    assert "Prefer STEP_UP when the evidence is mixed or conflicting" in SYSTEM
     assert "draft fingerprint is supporting evidence for STEP_UP, never BLOCK" in SYSTEM
     assert "promoted (confirmed) attacker fingerprint matches at the High band" in SYSTEM
-    assert "ALLOW only when the risk comes from location or network signals alone" in SYSTEM
     assert "Missing or incomplete evidence is never a reason to ALLOW" in SYSTEM
+    # the false-positive guide's core principle and the policy's STEP_UP triggers: Meko mode rarely
+    # retrieves those playbook passages, so without them the model stepped up every new-network login
+    flat = " ".join(SYSTEM.split())
+    assert "Location alone is not takeover" in flat
+    assert "a first successful login after 3 or more failed attempts in 10 minutes" in flat
+    assert "new device followed by a small test transaction within 1 hour" in flat
+    assert "a new country together with a new device or new UA family" in flat
+    assert "a known attack IP, a headless, emulator or automation UA" in flat
+    assert "of the STEP_UP conditions above holds and no fingerprint matches" in flat
+    assert "at Mid or High band, ALLOW" in flat
 
 
 def golden(name: str) -> Golden:
