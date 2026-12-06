@@ -64,7 +64,8 @@ class Signal(_Frozen):
         s = self.scored
         feats = ", ".join(f"{k}={v}" for k, v in s.score.features.items())
         return (
-            f"RISK SIGNAL | user={s.user_id} | agent={s.agent} | day={s.day} | score={s.score.final:.2f}\n"
+            f"RISK SIGNAL | user={s.user_id} | agent={s.agent} | day={s.day} | score={s.score.final:.2f}"
+            f" | event={s.event_id} | at={s.ts:%H:%M}\n"  # two logins with the same features stay distinct
             f"features: {feats}\n"
             f"summary: {self.summary}"
         )

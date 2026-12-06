@@ -411,3 +411,16 @@ def test_pipeline_passes_trace_turns_to_the_analyst(monkeypatch: pytest.MonkeyPa
     p = pl.build_pipeline_from_env("r1", "baseline", EventBus(), llm=FakeLLM([BLOCK]))
     assert p.trace_turns is False
     assert pl.pipeline("r1", "baseline", EventBus()).trace_turns is True  # on unless asked otherwise
+
+
+def test_prompt_flags_a_profile_with_no_history() -> None:
+    from agents.prompts import NO_HISTORY, build_messages
+
+    def user_msg(profile: UserProfile | None) -> str:
+        msgs, _ = build_messages(case_id="c", user_id="u", profile=profile, trigger=None, events=[],
+                                 signals=[], patterns=[], playbooks=[], mode="meko", budget=6000)
+        return msgs[1]["content"]
+
+    assert NO_HISTORY in user_msg(UserProfile(user_id="u"))
+    assert NO_HISTORY in user_msg(None)
+    assert NO_HISTORY not in user_msg(UserProfile(user_id="u", usual_asns=[64512]))

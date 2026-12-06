@@ -60,6 +60,13 @@ Return a single json object only, with exactly these keys:
  "what_would_change_my_mind": "..."}"""
 
 
+NO_HISTORY = (
+    "this user has no login history, so every network, UA family and device shows as new. "
+    "New ASN, new UA family, new device and unusual hour say nothing about this user on their own; "
+    "judge by failed-login bursts, attack infrastructure and what happens after the login."
+)
+
+
 def est_tokens(messages: Sequence[dict[str, str]]) -> int:
     """Conservative token estimate (~3.5 chars per token for this JSON-ish text)."""
     return math.ceil(sum(len(m["content"]) for m in messages) / 3.5)
@@ -107,6 +114,10 @@ def _render(
     parts = [
         f"case: {case_id}, user: {user_id}",
         "profile: " + (profile.model_dump_json() if profile else "(unknown)"),
+    ]
+    if profile is None or not (profile.usual_asns or profile.usual_ua_families or profile.known_devices):
+        parts.append(f"notes on profile: {NO_HISTORY}")
+    parts += [
         "trigger_event:\n" + (_event_line(trigger) if trigger else "(none)"),
     ]
     if include_events:

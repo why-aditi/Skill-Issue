@@ -99,6 +99,7 @@ def test_signal_and_fingerprint_memory_text_round_trip() -> None:
     s = sig(0.72, 1)
     assert Signal.model_validate_json(s.model_dump_json()) == s
     assert s.memory_text().startswith("RISK SIGNAL | user=u_4821 | agent=login_sentinel | day=1 | score=0.72")
+    assert f"| event={s.scored.event_id} | at=" in s.memory_text().splitlines()[0]
     fp = FingerprintDraft(
         pattern_id="fp_cs02",
         type="credential_stuffing",
