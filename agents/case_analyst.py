@@ -514,8 +514,13 @@ def build_case_analyst(
                 query = playbook_query(signals, events, ca.query_top_features)
                 key = (state["run_id"], case.opened_at.date().isoformat(), query)
                 if key not in _PLAYBOOKS:
+                    # Knowledge-base route, not "auto": with auto, Meko's router rarely returned the
+                    # playbook chunks (8 of 31 searches had hits in run e2e_6441c636), while the live smoke
+                    # test finds them with force_source="knowledge". Still a context_search, so Meko's
+                    # self-learning logs it.
                     res = await asyncio.wait_for(
-                        meko.context_search(query, [datapack("playbooks")], limit=ca.playbook_excerpts),
+                        meko.context_search(query, [datapack("playbooks")], force_source="knowledge",
+                                            limit=ca.playbook_excerpts),
                         SEARCH_DEADLINE_S,
                     )
                     searches += 1
