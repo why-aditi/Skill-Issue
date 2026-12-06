@@ -15,6 +15,7 @@ loop over probe queries, weak = context_search match_quality < 0.50, before/afte
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import logging
 import re
 from collections.abc import Sequence
@@ -143,8 +144,15 @@ async def _fill_playbook(query: str, run_id: str, *, meko: MekoClient, llm: LLMC
     section = "\n".join(lines)  # one block, so the section is retrieved as one passage
     if section in docs[name]:
         return False
-    docs[name] = f"{docs[name].rstrip()}\n\n{section}\n"
-    await meko.knowledgebase_upload_document(datapack("playbooks"), name, docs[name])
+    docs[name] = f"{docs[name].rstrip()}\n\n{section}\n"  # in process: dedup + the closest-file pick
+    # Upload the new section alone, as its own small document. Meko keeps a changed file under the same
+    # name as a NEW document beside the old one, so re-uploading the whole playbook added a full copy
+    # per fill (dev-playbooks reached 174 chunks), and MCP can only delete by a search hit's id.
+    stem = name.removesuffix(".md")
+    digest = hashlib.sha256(section.encode()).hexdigest()[:10]
+    await meko.knowledgebase_upload_document(
+        datapack("playbooks"), f"{stem}--selflearn-{digest}.md", f"{section}\n"
+    )
     return True
 
 

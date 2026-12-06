@@ -23,6 +23,7 @@ from tests.test_librarian_fixtures import librarian_llm, scenario
 
 CFG = get_config()
 PAT, PLAY = datapack("patterns"), datapack("playbooks")
+KB = librarian.KB_DIR
 PLAYBOOK_Q = "zelle reversal chargeback courier"
 
 
@@ -79,11 +80,14 @@ async def test_night_shift_fills_both_gap_kinds_and_reports_improved() -> None:
     # Fingerprint gap -> a private draft from the confirmed cases (merged across u_a and u_b).
     drafts = s["repo"].patterns("draft")
     assert len(drafts) == 1 and drafts[0].source_case_ids == ["c_001", "c_002"]
-    # Playbook gap -> section appended and re-uploaded, with no campaign infrastructure in it.
+    # Playbook gap -> the new section uploaded alone as its own document (4 playbooks + 1 section), not
+    # a full copy of the playbook: Meko keeps a changed file beside the old one, so copies piled up.
     docs = [d for d in lib.backend.docs.values() if any(PLAYBOOK_Q in ch for ch in d["chunks"])]
-    # Meko keeps the previous version under the same filename as its own document (4 playbooks + 1).
     assert len(docs) == 1 and len(lib.backend.docs) == 5
+    assert "--selflearn-" in docs[0]["filename"]
     text = "\n".join(docs[0]["chunks"])
+    playbook_titles = [ln for f in KB.glob("*.md") for ln in f.read_text().splitlines()[:1]]
+    assert text.lstrip().startswith("## ") and not any(t in text for t in playbook_titles)  # no body
     for leak in ("64512", "185.22.14", "fp_cs_abc123"):
         assert leak not in text
 
