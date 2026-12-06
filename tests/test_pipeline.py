@@ -52,7 +52,7 @@ def decisions(monkeypatch: pytest.MonkeyPatch) -> list[Case]:
     seen: list[Case] = []
 
     async def fake_decide(case: Case, *, mode: str, cfg: Any, meko: Any, llm: Any, store: Any, run_id: str,
-                          prior_signals: Any = (), db: Any = None) -> DecisionRecord:
+                          prior_signals: Any = (), db: Any = None, **_: Any) -> DecisionRecord:
         last = store.recent_events(case.user_id, 48, until=case.opened_at)[-1]
         assert last.event_id == case.trigger_event_id
         seen.append(case)

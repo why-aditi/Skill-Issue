@@ -138,6 +138,7 @@ class Pipeline:
         db: SessionFactory | None = None,
         repo: LibrarianRepo | None = None,
         benchmark: bool = False,
+        trace_turns: bool = True,
     ) -> None:
         if mode not in ("meko", "baseline"):
             raise ValueError(f"mode must be meko or baseline, not {mode!r}")
@@ -149,6 +150,7 @@ class Pipeline:
         field, lib = identities(meko, field_meko, librarian_meko) if meko_on else (None, None)
         self.field, self.lib = field, lib
         self.llm, self.db, self.benchmark = llm, db, benchmark
+        self.trace_turns = trace_turns  # Case Analyst per-step Meko conversation turns (4 writes per case)
         self.repo: LibrarianRepo = repo if repo is not None else InMemoryLibrarianRepo()
         self.agg = Aggregator(self.cfg)
         self.history: dict[str, list[Event]] = {}
@@ -345,6 +347,7 @@ class Pipeline:
             rec = await case_analyst.decide_case(
                 case, mode=self.mode, cfg=self.cfg, meko=self.lib, llm=self.llm, store=self.store,
                 run_id=self.run_id, prior_signals=list(self.agg.signals.get(case.user_id, [])), db=self.db,
+                trace_turns=self.trace_turns,
             )
         except case_analyst.ChaosKill:  # chaos switch: the case stays open until POST /cases/{id}/resume
             log.warning("case %s killed mid-workflow (chaos switch); left open for resume", case.case_id)
@@ -446,12 +449,16 @@ def pipeline(
     db: SessionFactory | None = None,
     repo: LibrarianRepo | None = None,
     benchmark: bool = False,
+    trace_turns: bool = True,
 ) -> Pipeline:
     """The per-event coroutine for this run. Every dependency is injected (all None = score only:
     no Meko, no DB, cases left undecided); `llm` is used as given, never rebuilt. `benchmark`: ground
-    truth confirms cases for the Librarian (off: confirmation comes from the analyst button)."""
+    truth confirms cases for the Librarian (off: confirmation comes from the analyst button).
+    `trace_turns` off: the Case Analyst writes no Meko conversation (no replay/resume trace; the Why
+    view falls back to Postgres), which saves Meko's conversation-write quota on gate and bench runs."""
     return Pipeline(run_id, mode, bus, cfg=cfg, store=store, meko=meko, field_meko=field_meko,
-                    librarian_meko=librarian_meko, llm=llm, db=db, repo=repo, benchmark=benchmark)
+                    librarian_meko=librarian_meko, llm=llm, db=db, repo=repo, benchmark=benchmark,
+                    trace_turns=trace_turns)
 
 
 def build_pipeline_from_env(
@@ -463,10 +470,12 @@ def build_pipeline_from_env(
     meko: MekoClient | None = None,
     llm: LLMClient | None = None,
     benchmark: bool | None = None,
+    trace_turns: bool | None = None,
 ) -> Pipeline:
     """Production wiring (api/hooks.py, bench): Postgres via api.db.SessionLocal (profiles, events,
     scores/cases/decisions/patterns rows), both Meko identities (from `meko` or MEKO_URL + keys; none
-    in baseline), `llm` or LLMRouter.from_env(). `benchmark` defaults to SI_BENCHMARK (on unless 0)."""
+    in baseline), `llm` or LLMRouter.from_env(). `benchmark` defaults to SI_BENCHMARK (on unless 0),
+    `trace_turns` to SI_TRACE_TURNS (on unless 0; bench.run_e2e turns it off)."""
     from agents.librarian import SqlLibrarianRepo
     from agents.store import SqlProfileStore
     from api.db import SessionLocal
@@ -479,8 +488,10 @@ def build_pipeline_from_env(
         llm = LLMRouter.from_env()
     if benchmark is None:
         benchmark = os.getenv("SI_BENCHMARK", "1").lower() not in ("0", "false", "no")
+    if trace_turns is None:
+        trace_turns = os.getenv("SI_TRACE_TURNS", "1").lower() not in ("0", "false", "no")
     return pipeline(
         run_id, mode, bus, cfg=cfg, meko=meko if mode == "meko" else None, llm=llm,
         store=SqlProfileStore(SessionLocal), db=SessionLocal, repo=SqlLibrarianRepo(SessionLocal),
-        benchmark=benchmark,
+        benchmark=benchmark, trace_turns=trace_turns,
     )

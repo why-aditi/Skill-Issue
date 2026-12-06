@@ -33,6 +33,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import os
 import sys
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field, replace
@@ -416,7 +417,14 @@ def main() -> None:
     ap.add_argument("--baseline-run-id", help="stored baseline run to compare with")
     ap.add_argument("--with-baseline", action="store_true",
                     help="replay a baseline run first (Groq only, no Meko), then compare with it")
+    ap.add_argument("--trace-turns", action="store_true",
+                    help="write the Case Analyst's per-step Meko conversation turns (4 writes per case; off "
+                         "by default because Meko caps conversation writes per account)")
     args = ap.parse_args()
+    if args.trace_turns:
+        os.environ["SI_TRACE_TURNS"] = "1"
+    else:
+        os.environ.setdefault("SI_TRACE_TURNS", "0")  # read by agents.pipeline.build_pipeline_from_env
     try:
         b = None
         if args.baseline_run_id:
