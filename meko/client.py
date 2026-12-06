@@ -652,7 +652,9 @@ class MekoClient:
             hits += self._hits(data, dp)
             if isinstance(data, dict) and isinstance(data.get("match_quality"), str):
                 bands[dp] = data["match_quality"]
-        hits = [h for h in hits if h.score > 0]
+        # A knowledge hit's score is 1 - distance, so a passage at distance >= 1 scores 0: keep knowledge
+        # hits anyway (ranked last) instead of dropping playbook text the search did return.
+        hits = [h for h in hits if h.score > 0 or h.source == "knowledge"]
         hits.sort(key=lambda h: (-h.score, h.id))
         hits = hits[:limit]
         for h in hits:

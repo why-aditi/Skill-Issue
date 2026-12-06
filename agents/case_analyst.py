@@ -772,11 +772,14 @@ async def decide_case(
     prior_signals: Sequence[Signal] = (),
     db: Callable[[], Any] | None = None,
     kill_after: Step | None = None,
+    trace_turns: bool = True,
 ) -> DecisionRecord:
     """Decide one case (§7.5). `meko` is the LIBRARIAN identity client (None: no Meko, e.g. a pure
     baseline run). `prior_signals`: the account's signals this run (baseline prompt; Meko-mode
     fallback if si-signals returns nothing). `db`: sessionmaker for the decisions row.
-    `kill_after` (or a one-shot `arm_chaos`) raises ChaosKill after that step; `resume_case` finishes."""
+    `kill_after` (or a one-shot `arm_chaos`) raises ChaosKill after that step; `resume_case` finishes.
+    `trace_turns` off: no case conversation, so no per-step turns (4 conversation writes per case, which
+    Meko caps per account) and no token tracking on it; resume then re-runs the graph from the start."""
     if kill_after is None and _chaos:
         kill_after = _chaos.pop()
     try:
@@ -788,6 +791,7 @@ async def decide_case(
     if meko is not None:
         if not _default_meko or _default_meko[-1] is not meko:
             _default_meko[:] = [meko]
+    if meko is not None and trace_turns:
         try:
             conv = await meko.conversation_create(
                 datapack("ops"),

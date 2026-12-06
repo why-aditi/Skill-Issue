@@ -396,3 +396,30 @@ def test_from_env(monkeypatch: pytest.MonkeyPatch) -> None:
     f = MekoClient.from_env("field", logger=MemoryCallLog())
     lib = MekoClient.from_env("librarian", logger=MemoryCallLog())
     assert (f.url, f.api_key, lib.api_key) == ("http://meko.test/mcp", "fk", "lk")
+
+
+async def test_context_search_keeps_knowledge_hits_at_distance_one_or_more(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A KB hit's score is 1 - distance: a far passage scores 0 but is still a real result."""
+    from meko.client import MekoClient
+
+    c = MekoClient("librarian", "http://unused/mcp", None)
+
+    async def ctx(dp: str | None, conversation_id: str | None = None) -> dict[str, Any]:
+        return {"conversation_id": "c", "datapack_id": dp}
+
+    async def request(tool: str, args: dict[str, Any], **kw: Any) -> Any:
+        return {"results": {
+            "memory": [{"id": "m0", "memory": "zero-score memory", "score": 0.0}],
+            "knowledge_base": [
+                {"id": "k1", "chunk_text": "near passage", "distance": 0.3},
+                {"id": "k2", "chunk_text": "far passage", "distance": 1.2},
+            ],
+        }}
+
+    monkeypatch.setattr(c, "_ctx", ctx)
+    monkeypatch.setattr(c, "_request", request)
+    res = await c.context_search("q", ["dev-playbooks"], force_source="knowledge")
+    # the far KB passage is kept and ranked last; the 0-score memory is still dropped
+    assert [h.id for h in res.hits] == ["k1", "k2"]

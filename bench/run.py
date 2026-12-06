@@ -163,7 +163,9 @@ def make_pipeline(condition: str, llm: Any, *, cfg: Any = None, meko: Any = None
             client = MekoClient.from_env("field")
         if client is not None and hasattr(client, "run_id"):
             client.run_id = run_id
-        return agents_pipeline()(run_id, mode, bus, cfg=cfg, meko=client, llm=llm, benchmark=True)
+        # no per-step conversation turns: they only serve replay/resume, and Meko caps conversation writes
+        return agents_pipeline()(run_id, mode, bus, cfg=cfg, meko=client, llm=llm, benchmark=True,
+                                 trace_turns=False)
 
     return factory
 

@@ -392,3 +392,22 @@ async def test_playbook_search_uses_the_knowledge_base_route(monkeypatch: pytest
     await run(llm, meko)
     assert seen == [([datapack("playbooks")], "knowledge")]
     assert "When BLOCK is justified" in llm.calls[0]["messages"][1]["content"]  # a passage got through
+
+
+async def test_no_trace_turns_writes_no_conversation() -> None:
+    """Gate/bench runs: Meko caps conversation writes per account, and the turns only serve resume."""
+    meko, logger = await seeded()
+    rec = await run(FakeLLM([BLOCK]), meko, trace_turns=False)
+    assert rec.decision.action == "BLOCK" and rec.meko_conversation_id is None
+    assert not {"conversation_create", "conversation_add_message", "track_token_usage"} & set(tools(logger))
+    assert rec.meko_artifact_hash  # the case file is still stored (an artifact, not a conversation write)
+
+
+def test_pipeline_passes_trace_turns_to_the_analyst(monkeypatch: pytest.MonkeyPatch) -> None:
+    from agents import pipeline as pl
+    from sim.bus import EventBus
+
+    monkeypatch.setenv("SI_TRACE_TURNS", "0")
+    p = pl.build_pipeline_from_env("r1", "baseline", EventBus(), llm=FakeLLM([BLOCK]))
+    assert p.trace_turns is False
+    assert pl.pipeline("r1", "baseline", EventBus()).trace_turns is True  # on unless asked otherwise
