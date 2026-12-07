@@ -394,6 +394,40 @@ async def test_playbook_search_uses_the_knowledge_base_route(monkeypatch: pytest
     assert "When BLOCK is justified" in llm.calls[0]["messages"][1]["content"]  # a passage got through
 
 
+async def test_playbook_search_can_run_on_the_field_key(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Meko counts context_search per key for its lifetime: when the librarian key's quota is spent, the
+    one playbook search per case runs on the field key. Everything else stays on the librarian key."""
+    meko, logger = await seeded()
+    field = FakeMeko("field", meko.backend, logger=logger)
+    who: list[str] = []
+    for client in (meko, field):
+        real = client.context_search
+
+        async def spy(query: str, packs: list[str], _real: Any = real, _c: FakeMeko = client,
+                      **kw: Any) -> Any:
+            who.append(_c.identity)
+            return await _real(query, packs, **kw)
+
+        monkeypatch.setattr(client, "context_search", spy)
+    llm = FakeLLM([BLOCK])
+    rec = await run(llm, meko, search_meko=field)
+    assert who == ["field"]
+    assert "When BLOCK is justified" in llm.calls[0]["messages"][1]["content"]  # same playbook text
+    assert rec.decision.action == "BLOCK"  # the promoted fingerprint is still listed by the librarian
+
+
+def test_pipeline_playbook_search_switch(monkeypatch: pytest.MonkeyPatch) -> None:
+    from agents import pipeline as pl
+    from sim.bus import EventBus
+
+    assert pl.pipeline("r1", "baseline", EventBus()).playbook_search == "librarian"
+    monkeypatch.setenv("SI_PLAYBOOK_SEARCH", "field")
+    p = pl.build_pipeline_from_env("r1", "baseline", EventBus(), llm=FakeLLM([BLOCK]))
+    assert p.playbook_search == "field"
+    with pytest.raises(ValueError):
+        pl.pipeline("r1", "baseline", EventBus(), playbook_search="both")
+
+
 async def test_no_trace_turns_writes_no_conversation() -> None:
     """Gate/bench runs: Meko caps conversation writes per account, and the turns only serve resume."""
     meko, logger = await seeded()

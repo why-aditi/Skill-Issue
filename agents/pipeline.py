@@ -150,7 +150,10 @@ class Pipeline:
         benchmark: bool = False,
         trace_turns: bool = True,
         playbook_writes: bool = True,
+        playbook_search: str = "librarian",
     ) -> None:
+        if playbook_search not in ("librarian", "field"):
+            raise ValueError(f"playbook_search must be librarian or field, not {playbook_search!r}")
         if mode not in ("meko", "baseline"):
             raise ValueError(f"mode must be meko or baseline, not {mode!r}")
         self.run_id, self.bus = run_id, bus
@@ -163,6 +166,8 @@ class Pipeline:
         self.llm, self.db, self.benchmark = llm, db, benchmark
         self.trace_turns = trace_turns  # Case Analyst per-step Meko conversation turns (4 writes per case)
         self.playbook_writes = playbook_writes  # night shift uploads playbook gap fills to Meko
+        # Which key runs the Case Analyst's playbook context_search (Meko counts it per key, lifetime).
+        self.playbook_search = playbook_search
         self.repo: LibrarianRepo = repo if repo is not None else InMemoryLibrarianRepo()
         self.agg = Aggregator(self.cfg)
         self.history: dict[str, list[Event]] = {}
@@ -366,6 +371,7 @@ class Pipeline:
                 case, mode=self.mode, cfg=self.cfg, meko=self.lib, llm=self.llm, store=self.store,
                 run_id=self.run_id, prior_signals=list(self.agg.signals.get(case.user_id, [])), db=self.db,
                 trace_turns=self.trace_turns,
+                search_meko=self.field if self.playbook_search == "field" else None,
             )
         except case_analyst.ChaosKill:  # chaos switch: the case stays open until POST /cases/{id}/resume
             log.warning("case %s killed mid-workflow (chaos switch); left open for resume", case.case_id)
@@ -483,16 +489,22 @@ def pipeline(
     benchmark: bool = False,
     trace_turns: bool = True,
     playbook_writes: bool = True,
+    playbook_search: str = "librarian",
 ) -> Pipeline:
     """The per-event coroutine for this run. Every dependency is injected (all None = score only:
     no Meko, no DB, cases left undecided); `llm` is used as given, never rebuilt. `benchmark`: ground
     truth confirms cases for the Librarian (off: confirmation comes from the analyst button).
     `trace_turns` off: the Case Analyst writes no Meko conversation (no replay/resume trace; the Why
     view falls back to Postgres), which saves Meko's conversation-write quota on gate and bench runs.
-    `playbook_writes` off: the night shift records playbook gaps but uploads no fills (gate runs)."""
+    `playbook_writes` off: the night shift records playbook gaps but uploads no fills (gate runs).
+    `playbook_search` "field": the Case Analyst's playbook search runs on the field key, not the
+    librarian's (each key has its own lifetime context_search quota; the field account must be a member
+    of si-playbooks). Its weak searches then land in the field key's log, which the night shift, reading
+    the librarian's, does not see."""
     return Pipeline(run_id, mode, bus, cfg=cfg, store=store, meko=meko, field_meko=field_meko,
                     librarian_meko=librarian_meko, llm=llm, db=db, repo=repo, benchmark=benchmark,
-                    trace_turns=trace_turns, playbook_writes=playbook_writes)
+                    trace_turns=trace_turns, playbook_writes=playbook_writes,
+                    playbook_search=playbook_search)
 
 
 def build_pipeline_from_env(
@@ -506,12 +518,14 @@ def build_pipeline_from_env(
     benchmark: bool | None = None,
     trace_turns: bool | None = None,
     playbook_writes: bool | None = None,
+    playbook_search: str | None = None,
 ) -> Pipeline:
     """Production wiring (api/hooks.py, bench): Postgres via api.db.SessionLocal (profiles, events,
     scores/cases/decisions/patterns rows), both Meko identities (from `meko` or MEKO_URL + keys; none
     in baseline), `llm` or LLMRouter.from_env(). `benchmark` defaults to SI_BENCHMARK (on unless 0),
     `trace_turns` to SI_TRACE_TURNS and `playbook_writes` to SI_PLAYBOOK_WRITES (each on unless 0;
-    bench.run_e2e turns both off)."""
+    bench.run_e2e turns both off). `playbook_search` defaults to SI_PLAYBOOK_SEARCH (librarian | field;
+    librarian unless set)."""
     from agents.librarian import SqlLibrarianRepo
     from agents.store import SqlProfileStore
     from api.db import SessionLocal
@@ -528,8 +542,11 @@ def build_pipeline_from_env(
         trace_turns = os.getenv("SI_TRACE_TURNS", "1").lower() not in ("0", "false", "no")
     if playbook_writes is None:
         playbook_writes = os.getenv("SI_PLAYBOOK_WRITES", "1").lower() not in ("0", "false", "no")
+    if playbook_search is None:
+        playbook_search = os.getenv("SI_PLAYBOOK_SEARCH", "librarian").lower()
     return pipeline(
         run_id, mode, bus, cfg=cfg, meko=meko if mode == "meko" else None, llm=llm,
         store=SqlProfileStore(SessionLocal), db=SessionLocal, repo=SqlLibrarianRepo(SessionLocal),
         benchmark=benchmark, trace_turns=trace_turns, playbook_writes=playbook_writes,
+        playbook_search=playbook_search,
     )
