@@ -289,3 +289,32 @@ def test_promoted_fingerprints_skip_ids_deleted_in_the_ui() -> None:
 
     fps = asyncio.run(promoted_fingerprints(Lib(), "dev-patterns"))
     assert [f.memory_id for f in fps] == ["m-live"]
+
+
+def test_high_band_match_after_step_up_opens_one_more_case() -> None:
+    """ls_01r in run e2e_b7053068: the fingerprint was promoted 2 min after the STEP_UP case, and the
+    High-band match at the next login was lost to the one-case-per-24-h rule."""
+    from datetime import timedelta
+
+    from agents.contracts import AccountRisk
+
+    p = Pipeline("r", "baseline", EventBus())
+    t0 = datetime(2026, 1, 5, 17, 1, tzinfo=UTC)
+    p.agg.set_case(Case(case_id="c1", run_id="r", user_id="u", opened_at=t0, trigger_event_id="e0",
+                        risk_at_open=0.7, status="decided"))
+    p.actions["c1"] = "STEP_UP"
+
+    def ev(i: str, hours: float) -> Any:
+        return type("E", (), {"event_id": i, "user_id": "u", "ts": t0 + timedelta(hours=hours)})()
+
+    def risk(hours: float, r: float = 0.9) -> AccountRisk:
+        return AccountRisk(user_id="u", as_of=t0 + timedelta(hours=hours), risk=r)
+
+    assert not p.escalate(ev("e1", 11), risk(11))  # no High-band match
+    p.high_events |= {"e1", "e2", "e3"}
+    assert not p.escalate(ev("e1", 11), risk(11, 0.3))  # below the case-open threshold
+    assert p.escalate(ev("e1", 11), risk(11))
+    assert not p.escalate(ev("e2", 12), risk(12))  # once per window
+    p.actions["c1"] = "BLOCK"
+    p.escalated.clear()
+    assert not p.escalate(ev("e3", 13), risk(13))  # only after a STEP_UP

@@ -34,9 +34,9 @@ from pathlib import Path
 from typing import Any, Literal
 
 from agents import case_analyst, librarian
-from agents.aggregator import Aggregator
+from agents.aggregator import Aggregator, should_open_case
 from agents.config import AgentsConfig, get_config
-from agents.contracts import Case, PatternHit, ScoredEvent, Signal
+from agents.contracts import AccountRisk, Case, PatternHit, ScoredEvent, Signal
 from agents.librarian import InMemoryLibrarianRepo, LibrarianRepo
 from agents.ports import ProfileStore
 from agents.scorers import ScoreContext, Scorer, device, login_sentinel, support_channel, transaction
@@ -172,6 +172,9 @@ class Pipeline:
         self.matched: dict[str, set[str]] = {}  # user -> pattern ids over this run's scores
         self.pattern_cache: dict[int, list[Fingerprint]] = {}  # ponytail: current sim hour only
         self.n_cases = 0
+        self.high_events: set[str] = set()  # events matching a promoted fingerprint at the High band
+        self.actions: dict[str, str] = {}  # case_id -> decided action
+        self.escalated: dict[str, datetime] = {}  # user -> last escalation (at most one per window)
         self.next_auto_approve: datetime | None = None
         self._queue: asyncio.Queue[Message] | None = None
         self._watcher: asyncio.Task[None] | None = None
@@ -305,6 +308,8 @@ class Pipeline:
                 hits = await self.pattern_hits(event)
                 if hits:
                     s = mod.score(event, profile, hits, history, self.cfg, ctx)
+                    if any(h.band == "high" for h in hits):
+                        self.high_events.add(event.event_id)
             scored = ScoredEvent(run_id=self.run_id, event_id=event.event_id, user_id=event.user_id,
                                  agent=mod.AGENT, ts=event.ts, day=event.day, score=s)
             out = ScoreOut(event_id=event.event_id, agent=mod.AGENT, base_score=s.base,
@@ -372,6 +377,7 @@ class Pipeline:
             meko_artifact_hash=rec.meko_artifact_hash, tokens_in=rec.tokens_in, tokens_out=rec.tokens_out,
             latency_ms=rec.latency_ms).model_dump(mode="json"))
         case = case.model_copy(update={"status": "decided"})
+        self.actions[case.case_id] = d.action
         self.agg.set_case(case)
         return case
 
@@ -403,6 +409,19 @@ class Pipeline:
         except Exception:  # noqa: BLE001
             log.exception("auto_approve_due failed")
 
+    def escalate(self, event: Event, risk: AccountRisk) -> bool:
+        """kb/step-up-policy.md "Escalation within one account": after a STEP_UP, an event on a promoted
+        fingerprint at the High band opens a second case inside the 24 h window (once per window), so
+        memory learned after the first case can still BLOCK before the takeover."""
+        uid, prev = event.user_id, self.agg.cases.get(event.user_id)
+        last = self.escalated.get(uid)
+        if (prev is None or event.event_id not in self.high_events
+                or (last is not None and event.ts < last + self.agg.window)
+                or self.actions.get(prev.case_id) != "STEP_UP" or not should_open_case(risk, self.cfg)):
+            return False
+        self.escalated[uid] = event.ts
+        return True
+
     async def __call__(self, event: Event) -> None:
         await self._sync_bus()
         await self.auto_approve(event.ts)
@@ -417,7 +436,7 @@ class Pipeline:
         for sig in signals:
             risk = self.agg.add(sig)
         assert risk is not None
-        if not self.agg.should_open(risk):
+        if not (self.agg.should_open(risk) or self.escalate(event, risk)):
             return
         case = await self.decide(await self.open_case(event, risk.risk))
         if self.benchmark and case.user_id in self.attack_users:
