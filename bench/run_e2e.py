@@ -293,7 +293,9 @@ def _load(run_id: str) -> tuple[list[Dec], int, dict[str, set[str]], str]:
                 .where(Decision.run_id == run_id)
             )
         ]
-        n_llm = s.scalar(select(func.count()).select_from(LlmCall).where(LlmCall.run_id == run_id)) or 0
+        # calls that reached a provider: a cache hit costs no tokens and no rate limit
+        n_llm = s.scalar(select(func.count()).select_from(LlmCall).where(
+            LlmCall.run_id == run_id, LlmCall.cache_hit.is_not(True))) or 0
         pids = {p for d in decs for p in d.pattern_ids}
         sources = {p.pattern_id: list(p.source_case_ids or []) for p in s.scalars(
             select(Pattern).where(Pattern.pattern_id.in_(pids)))} if pids else {}
@@ -369,7 +371,7 @@ def spec13_failures(r: E2EResult) -> list[str]:
 
 def gate_failures(r: E2EResult) -> list[str]:
     """Phase 2 go/no-go: >=10/15 caught, >=3/5 returning stopped by memory, <=3 benign blocked,
-    benign stepped up/blocked no more than baseline, <150 LLM calls."""
+    benign stepped up/blocked no more than baseline, <150 LLM calls that reach a provider."""
     fails = [f"caught {r.caught}/{r.total_campaigns} < 10"] if r.caught < 10 else []
     fails += _memory_failures(r, need_stopped=3, max_blocked=3)
     if r.llm_calls >= 150:
@@ -402,7 +404,7 @@ def report(r: E2EResult, fails: list[str], title: str) -> str:
         + ", ".join(f"{k}: {o}->{n}" for k, (o, n) in r.returning.items()),
         f"  benign blocked            {r.benign_blocked}",
         f"  benign stepped up/blocked {r.benign_escalated}{pct}{base}",
-        f"  llm calls                 {r.llm_calls}  (decisions {r.decisions})",
+        f"  llm calls (not cached)    {r.llm_calls}  (decisions {r.decisions})",
         f"  missed: {', '.join(c.campaign_id for c in r.campaigns if not c.caught) or '-'}",
         "  PASS" if not fails else "  FAIL: " + "; ".join(fails),
     ]
