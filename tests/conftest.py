@@ -15,7 +15,10 @@ def pytest_configure(config: pytest.Config) -> None:
 
 @pytest.fixture(autouse=True)
 def _fresh_case_analyst_caches() -> None:
-    """The Case Analyst caches retrieval per run id; tests reuse run ids like "r1" across fake Mekos."""
+    """The Case Analyst caches retrieval per run id; tests reuse run ids like "r1" across fake Mekos.
+    The night shift remembers datapacks that ran out of saved test prompts."""
     from agents.case_analyst import clear_retrieval_caches
+    from agents.selflearn import clear_verify_full
 
     clear_retrieval_caches()
+    clear_verify_full()

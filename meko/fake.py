@@ -163,6 +163,8 @@ class FakeMekoBackend:
         self.token_usage: list[dict[str, Any]] = []
         self.query_log: list[_LogEntry] = []
         self.test_prompts: dict[str, str] = {}  # test_prompt_id -> log_id
+        self.test_prompt_packs: dict[str, str] = {}  # test_prompt_id -> datapack_id
+        self.test_prompt_limit = 50  # Cloud: saved test prompts per datapack
         self._n = 0
         if standard_datapacks:
             for kind in ("signals", "patterns", "playbooks", "ops"):
@@ -979,8 +981,14 @@ class FakeMeko(MekoClient):
             raise _ToolErr("NOT_FOUND", f"no search {log_id} in this datapack", 404)
         tp = next((k for k, v in self.backend.test_prompts.items() if v == e.log_id), None)
         if tp is None:
+            packs = self.backend.test_prompt_packs
+            if sum(d == p.datapack_id for d in packs.values()) >= self.backend.test_prompt_limit:
+                raise _ToolErr(
+                    "LIMIT_REACHED", "this datapack has reached its limit of saved test prompts", 409
+                )
             tp = self.backend.next_id()
             self.backend.test_prompts[tp] = e.log_id
+            packs[tp] = p.datapack_id
         after = _best(self.backend.search(e.query, p, self.identity, e.force_source, 1))  # not logged
         b, a = e.best_score or 0.0, after or 0.0
         outcome = "improved" if a > b else "worse" if a < b else "no_change"
