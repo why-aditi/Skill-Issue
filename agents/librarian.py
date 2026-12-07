@@ -579,6 +579,7 @@ async def nightly_selflearn(
     bus: EventBus | None = None,
     replay_sleep_s: float | None = None,
     probes: Sequence[tuple[str, list[str]]] | None = None,
+    playbook_writes: bool = True,
 ) -> list[SelfLearnOut]:
     """End-of-day night shift (§6 self-learning loop). See agents/selflearn.py."""
     from agents.selflearn import run_night_shift
@@ -594,6 +595,7 @@ async def nightly_selflearn(
         bus=bus,
         replay_sleep_s=replay_sleep_s,
         probes=probes,
+        playbook_writes=playbook_writes,
     )
 
 

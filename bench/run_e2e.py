@@ -433,7 +433,14 @@ def main() -> None:
     ap.add_argument("--trace-turns", action="store_true",
                     help="write the Case Analyst's per-step Meko conversation turns (4 writes per case; off "
                          "by default because Meko caps conversation writes per account)")
+    ap.add_argument("--playbook-writes", action="store_true",
+                    help="let the night shift upload playbook gap fills (off by default: they change "
+                         "dev-playbooks under the run being measured and pile up across runs)")
     args = ap.parse_args()
+    if args.playbook_writes:
+        os.environ["SI_PLAYBOOK_WRITES"] = "1"
+    else:
+        os.environ.setdefault("SI_PLAYBOOK_WRITES", "0")  # read by agents.pipeline.build_pipeline_from_env
     if args.trace_turns:
         os.environ["SI_TRACE_TURNS"] = "1"
     else:
