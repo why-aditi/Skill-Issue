@@ -56,7 +56,7 @@ flowchart LR
 1. **Simulator.** Replays the event stream in time order at 1x to 500x speed onto an in-process bus.
 2. **Signal agents.** Score each event with fixed rules. Before scoring, each one checks the promoted attacker fingerprints with one `context_search`; a match adds a pattern boost. A score of 0.4 or more is written to Meko as a risk signal.
 3. **Case Analyst.** An account opens a case when its 24-hour risk, `1 − Π(1 − scoreᵢ)`, reaches 0.6. The Case Analyst then retrieves signals, fingerprints and playbooks and makes one LLM call that returns strict JSON. It records its reasoning, plan and case file in Meko.
-4. **Pattern Librarian.** Drafts or updates a fingerprint from confirmed takeovers. A fingerprint needs at least two confirmed cases, or one case plus an attack-IP flag. A human approves it in the UI, and `memory_promote` makes it visible to every agent.
+4. **Pattern Librarian.** Drafts or updates a fingerprint from confirmed takeovers. A fingerprint needs confirmed cases on at least two different accounts, or one plus an attack-IP flag. A human approves it in the UI, and `memory_promote` makes it visible to every agent.
 5. **Night shift.** At the end of each simulated day, the Librarian runs Meko's self-learning loop: it finds weak searches, fills the gap, and verifies that the scores improved.
 
 The LLM only wakes up for accounts that cross the risk threshold. The target is under 1 LLM call per 10 events, which keeps runs inside free-tier limits and makes benchmarks reproducible.

@@ -8,7 +8,7 @@ import pytest
 
 from agents import librarian
 from agents.config import get_config
-from agents.contracts import Infrastructure
+from agents.contracts import FingerprintDraft, Infrastructure
 from agents.librarian import (
     InMemoryLibrarianRepo,
     approve,
@@ -101,6 +101,37 @@ async def test_guardrail_holds_single_case_until_second_case_merges() -> None:
     assert s["repo"].get_pattern(d.pattern_id).status == "promoted"
     assert await field_sees(s["field"], d.pattern_id)
     assert [p["pattern_id"] for p in published(s["bus"], "pattern_promoted")] == [d.pattern_id]
+
+
+async def test_two_cases_on_one_victim_do_not_promote() -> None:
+    """The aggregator opens one case per account per 24 h, so a two-day attack on one account gives it 2
+    cases. The guardrail counts victims: that is still one."""
+    s = setup()
+    c1 = s["cases"]["u_a"]
+    s["repo"].cases["c_009"] = c1.model_copy(update={"case_id": "c_009", "opened_at": at(26)})
+    d = await on_confirmed_case("c_001", **s["kw"])
+    d2 = await on_confirmed_case("c_009", **s["kw"])
+    assert d is not None and d2 is not None and d2.pattern_id == d.pattern_id
+    assert d2.evidence_case_ids == ["c_001", "c_009"] and d2.evidence_user_ids == ["u_a"]
+    assert not librarian.can_promote(d2, CFG)
+    assert not await approve(d.pattern_id, cfg=CFG, meko=s["lib"], repo=s["repo"])
+    assert not await field_sees(s["field"], d.pattern_id)
+    d3 = await on_confirmed_case("c_002", **s["kw"])  # a second account -> promotes itself
+    assert d3 is not None and d3.evidence_user_ids == ["u_a", "u_b"]
+    assert s["repo"].get_pattern(d.pattern_id).status == "promoted"
+
+
+async def test_draft_without_victims_recovers_them_from_cases_on_merge() -> None:
+    s = setup()
+    d = await on_confirmed_case("c_001", **s["kw"])
+    assert d is not None
+    row = s["repo"].get_pattern(d.pattern_id)
+    old = {**row.features["draft"], "evidence_user_ids": []}  # written before the field existed
+    s["repo"].save_pattern(row.model_copy(update={"features": {**row.features, "draft": old}}))
+    assert librarian.can_promote(FingerprintDraft.model_validate(
+        {**old, "evidence_case_ids": ["c_001", "c_009"]}), CFG)  # legacy: falls back to the case count
+    d2 = await on_confirmed_case("c_002", **s["kw"])
+    assert d2 is not None and d2.evidence_user_ids == ["u_a", "u_b"]
 
 
 async def test_one_case_plus_attack_ip_flag_can_promote() -> None:

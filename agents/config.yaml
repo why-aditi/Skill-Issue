@@ -82,8 +82,8 @@ case_analyst:                # §7.5
   fallback_action: STEP_UP   # never silently ALLOW
 
 librarian:                   # §7.6 + §6 self-learning loop
-  promote_min_cases: 2       # >= 2 confirmed cases, or
-  promote_min_cases_with_attack_ip: 1  # 1 case plus an attack-IP flag
+  promote_min_cases: 2       # >= 2 confirmed victims (distinct accounts, not cases), or
+  promote_min_cases_with_attack_ip: 1  # 1 victim plus an attack-IP flag
   auto_approve_delay_sim_hours: 2      # benchmark mode: auto-approve after 2 h of event time
   weak_search_max_score: 0.50          # selflearning_shortfalls: best score < 0.50
   selflearn_replays_per_min: 10        # ~10 replays a minute per datapack per user
