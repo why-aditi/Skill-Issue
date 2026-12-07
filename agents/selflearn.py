@@ -8,6 +8,15 @@
 4. selflearning_verify(log_id) -> before/after -> `selflearning` row + `selflearn_result`.
 5. ~10 replays/min per datapack: sleep between verifies (`replay_sleep_s`, 0 in tests).
 
+Verdicts besides Meko's improved / unchanged / worse:
+- no_fill: nothing to add (no confirmed case names the infrastructure, or the LLM wrote nothing new).
+- skipped: a playbook gap with `playbook_writes` off (gate runs): no LLM call, nothing uploaded. Uploads
+  would change dev-playbooks under the run being measured and pile up across runs.
+- unverified: filled, but selflearning_verify could not replay it: the datapack hit Meko's cap on saved
+  test prompts (LIMIT_REACHED, 50 per datapack). That datapack is then marked full for the process.
+- unverifiable: a playbook gap on a full datapack: not filled, because nothing could check it. Fingerprint
+  gaps still fill (they come from confirmed cases, like Trigger A) and are recorded as unverified.
+
 Fallback when the selflearning_* tools are unavailable (MekoToolError, e.g. not on Cloud): the same
 loop over probe queries, weak = context_search match_quality < 0.50, before/after = re-running it.
 """
@@ -49,6 +58,16 @@ _SCRUB = [
     (re.compile(r"\bASN?\s?\d{3,}\b", re.I), "[asn]"),
     (re.compile(r"\bfp_[A-Za-z0-9_]+"), "[fingerprint]"),
 ]
+
+
+# Datapacks whose saved-test-prompt cap was hit: verify fails there until the datapack is reset.
+_VERIFY_FULL: set[str] = set()
+LIMIT_REACHED = "LIMIT_REACHED"
+
+
+def clear_verify_full() -> None:
+    """Forget the full datapacks (after a datapack reset, and between tests)."""
+    _VERIFY_FULL.clear()
 
 
 @dataclass(frozen=True)
@@ -212,9 +231,11 @@ async def run_night_shift(
     bus: EventBus | None = None,
     replay_sleep_s: float | None = None,
     probes: Sequence[tuple[str, list[str]]] | None = None,
+    playbook_writes: bool = True,
 ) -> list[SelfLearnOut]:
     """One row per gap. `probes` (query, datapacks) only feed the fallback path; by default it probes
-    each confirmed case's fingerprint query."""
+    each confirmed case's fingerprint query. `playbook_writes` off: playbook gaps are recorded as
+    `skipped` and nothing is uploaded (gate runs)."""
     sleep_s = 60.0 / cfg.librarian.selflearn_replays_per_min if replay_sleep_s is None else replay_sleep_s
     weak_max = cfg.librarian.weak_search_max_score
     try:
@@ -237,25 +258,46 @@ async def run_night_shift(
             if before >= weak_max:
                 continue
         kind = classify_gap(g.query, g.datapacks)
-        if kind == "fingerprint":
+        target = datapack("patterns") if kind == "fingerprint" else datapack("playbooks")
+        replayable = not fallback and g.log_id is not None
+        after: float | None = None
+        verdict = "no_fill"
+        if kind == "playbook" and not playbook_writes:
+            filled, verdict = False, "skipped"
+        elif kind == "playbook" and replayable and target in _VERIFY_FULL:
+            filled, verdict = False, "unverifiable"  # fail closed: no unchecked playbook text
+        elif kind == "fingerprint":
             filled = await _fill_fingerprint(
                 g.query, run_id, cfg=cfg, meko=meko, llm=llm, store=store, repo=repo, bus=bus
             )
         else:
             filled = await _fill_playbook(g.query, run_id, meko=meko, llm=llm)
-        after: float | None = None
-        verdict = "no_fill"
-        if filled:
+        if filled and replayable and target in _VERIFY_FULL:
+            verdict = "unverified"
+        elif filled:
             if replays and sleep_s > 0:
                 await asyncio.sleep(sleep_s)  # §6 step 5 replay rate limit
             replays += 1
-            if fallback or g.log_id is None:
+            if not replayable:
                 after = (await meko.context_search(g.query, g.datapacks)).match_quality
                 verdict = _verdict(before, after)
             else:
-                v = await meko.selflearning_verify(g.log_id)
-                before = v.score_before if v.score_before is not None else before
-                after, verdict = v.score_after, v.verdict
+                assert g.log_id is not None
+                try:
+                    v = await meko.selflearning_verify(g.log_id)
+                except MekoToolError as exc:
+                    if LIMIT_REACHED not in str(exc):
+                        raise
+                    _VERIFY_FULL.add(target)
+                    log.warning(
+                        "%s is out of saved test prompts: %s gap %r filled but unverified; until the "
+                        "datapack is reset, its fills are unverified and playbook fills are skipped",
+                        target, kind, g.query,
+                    )
+                    verdict = "unverified"
+                else:
+                    before = v.score_before if v.score_before is not None else before
+                    after, verdict = v.score_after, v.verdict
         out = SelfLearnOut(
             day=day, query=g.query, gap_kind=kind, score_before=before, score_after=after, verdict=verdict
         )

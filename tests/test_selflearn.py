@@ -110,6 +110,47 @@ async def test_unfillable_gap_is_reported_without_replay() -> None:
     assert [(o.gap_kind, o.verdict, o.score_after) for o in out] == [("fingerprint", "no_fill", None)]
 
 
+async def _weak_searches(s: dict[str, Any]) -> None:
+    await s["lib"].context_search(s["fp_query"], [PAT])
+    await s["lib"].context_search(PLAYBOOK_Q, [PAT, PLAY])
+
+
+def _selflearn_docs(lib: FakeMeko) -> list[str]:
+    return [d["filename"] for d in lib.backend.docs.values() if "--selflearn-" in d["filename"]]
+
+
+async def test_playbook_writes_off_records_the_gap_and_uploads_nothing() -> None:
+    s = await setup()
+    await _weak_searches(s)
+    out = await nightly_selflearn("r1", 1, **s["kw"], playbook_writes=False)
+    by_kind = {o.gap_kind: o for o in out}
+    assert by_kind["playbook"].verdict == "skipped" and by_kind["playbook"].score_after is None
+    assert by_kind["fingerprint"].verdict == "improved"  # fingerprint fills still run
+    assert _selflearn_docs(s["lib"]) == []
+    # No section was drafted: the only LLM calls are the fingerprint drafts.
+    assert all("Pattern Librarian" in c["messages"][0]["content"] for c in s["kw"]["llm"].calls)
+
+
+async def test_test_prompt_limit_marks_fill_unverified_and_stops_playbook_fills() -> None:
+    s = await setup()
+    s["lib"].backend.test_prompt_limit = 0  # every datapack is already full
+    await _weak_searches(s)
+    out = await nightly_selflearn("r1", 1, **s["kw"])
+    by_kind = {o.gap_kind: o for o in out}
+    # The first fill on each datapack goes in before Meko says it is full: recorded as unverified.
+    assert by_kind["playbook"].verdict == "unverified" and by_kind["playbook"].score_after is None
+    assert by_kind["fingerprint"].verdict == "unverified"
+    assert len(_selflearn_docs(s["lib"])) == 1
+
+    # Next night: a new playbook gap on the full datapack is not filled at all (fail closed).
+    q2 = "mule account payroll redirect onboarding"
+    await s["lib"].context_search(q2, [PAT, PLAY])
+    s["kw"]["llm"] = librarian_llm(q2)
+    out2 = await nightly_selflearn("r1", 2, **s["kw"])
+    assert [o.verdict for o in out2 if o.query == q2] == ["unverifiable"]
+    assert len(_selflearn_docs(s["lib"])) == 1
+
+
 async def test_fallback_when_selflearning_tools_unavailable(monkeypatch: pytest.MonkeyPatch) -> None:
     s = await setup()
 

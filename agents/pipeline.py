@@ -149,6 +149,7 @@ class Pipeline:
         repo: LibrarianRepo | None = None,
         benchmark: bool = False,
         trace_turns: bool = True,
+        playbook_writes: bool = True,
     ) -> None:
         if mode not in ("meko", "baseline"):
             raise ValueError(f"mode must be meko or baseline, not {mode!r}")
@@ -161,6 +162,7 @@ class Pipeline:
         self.field, self.lib = field, lib
         self.llm, self.db, self.benchmark = llm, db, benchmark
         self.trace_turns = trace_turns  # Case Analyst per-step Meko conversation turns (4 writes per case)
+        self.playbook_writes = playbook_writes  # night shift uploads playbook gap fills to Meko
         self.repo: LibrarianRepo = repo if repo is not None else InMemoryLibrarianRepo()
         self.agg = Aggregator(self.cfg)
         self.history: dict[str, list[Event]] = {}
@@ -194,6 +196,7 @@ class Pipeline:
                 self.run_id, day, cfg=self.cfg, meko=self.lib, llm=self.llm, store=self.store,
                 repo=self.repo, bus=self.bus,
                 replay_sleep_s=0 if self.benchmark else None,  # bench runs on local Meko: no rate limit
+                playbook_writes=self.playbook_writes,
             )
         except Exception:  # noqa: BLE001 - the night shift must not stop the replay
             log.exception("nightly_selflearn day %d failed", day)
@@ -460,15 +463,17 @@ def pipeline(
     repo: LibrarianRepo | None = None,
     benchmark: bool = False,
     trace_turns: bool = True,
+    playbook_writes: bool = True,
 ) -> Pipeline:
     """The per-event coroutine for this run. Every dependency is injected (all None = score only:
     no Meko, no DB, cases left undecided); `llm` is used as given, never rebuilt. `benchmark`: ground
     truth confirms cases for the Librarian (off: confirmation comes from the analyst button).
     `trace_turns` off: the Case Analyst writes no Meko conversation (no replay/resume trace; the Why
-    view falls back to Postgres), which saves Meko's conversation-write quota on gate and bench runs."""
+    view falls back to Postgres), which saves Meko's conversation-write quota on gate and bench runs.
+    `playbook_writes` off: the night shift records playbook gaps but uploads no fills (gate runs)."""
     return Pipeline(run_id, mode, bus, cfg=cfg, store=store, meko=meko, field_meko=field_meko,
                     librarian_meko=librarian_meko, llm=llm, db=db, repo=repo, benchmark=benchmark,
-                    trace_turns=trace_turns)
+                    trace_turns=trace_turns, playbook_writes=playbook_writes)
 
 
 def build_pipeline_from_env(
@@ -481,11 +486,13 @@ def build_pipeline_from_env(
     llm: LLMClient | None = None,
     benchmark: bool | None = None,
     trace_turns: bool | None = None,
+    playbook_writes: bool | None = None,
 ) -> Pipeline:
     """Production wiring (api/hooks.py, bench): Postgres via api.db.SessionLocal (profiles, events,
     scores/cases/decisions/patterns rows), both Meko identities (from `meko` or MEKO_URL + keys; none
     in baseline), `llm` or LLMRouter.from_env(). `benchmark` defaults to SI_BENCHMARK (on unless 0),
-    `trace_turns` to SI_TRACE_TURNS (on unless 0; bench.run_e2e turns it off)."""
+    `trace_turns` to SI_TRACE_TURNS and `playbook_writes` to SI_PLAYBOOK_WRITES (each on unless 0;
+    bench.run_e2e turns both off)."""
     from agents.librarian import SqlLibrarianRepo
     from agents.store import SqlProfileStore
     from api.db import SessionLocal
@@ -500,8 +507,10 @@ def build_pipeline_from_env(
         benchmark = os.getenv("SI_BENCHMARK", "1").lower() not in ("0", "false", "no")
     if trace_turns is None:
         trace_turns = os.getenv("SI_TRACE_TURNS", "1").lower() not in ("0", "false", "no")
+    if playbook_writes is None:
+        playbook_writes = os.getenv("SI_PLAYBOOK_WRITES", "1").lower() not in ("0", "false", "no")
     return pipeline(
         run_id, mode, bus, cfg=cfg, meko=meko if mode == "meko" else None, llm=llm,
         store=SqlProfileStore(SessionLocal), db=SessionLocal, repo=SqlLibrarianRepo(SessionLocal),
-        benchmark=benchmark, trace_turns=trace_turns,
+        benchmark=benchmark, trace_turns=trace_turns, playbook_writes=playbook_writes,
     )

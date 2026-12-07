@@ -195,6 +195,21 @@ async def test_benchmark_confirms_and_day_end_runs_selflearn(
     assert ("night", (1, 0)) in calls and calls.index(("night", (1, 0))) > 0
 
 
+async def test_playbook_writes_switch_reaches_the_night_shift(monkeypatch: pytest.MonkeyPatch) -> None:
+    seen: list[bool] = []
+
+    async def fake_night(run_id: str, day: int, **kw: Any) -> list[Any]:
+        seen.append(kw["playbook_writes"])
+        return []
+
+    monkeypatch.setattr(librarian, "nightly_selflearn", fake_night)
+    lib, _ = FakeMeko.pair()
+    for writes in (True, False):
+        p = pipeline("r5", "meko", EventBus(), cfg=CFG, meko=lib, llm=FakeLLM([]), playbook_writes=writes)
+        await p.nightly(1)
+    assert seen == [True, False]
+
+
 async def test_baseline_makes_no_meko_calls(decisions: list[Case]) -> None:
     vics = [victim("u_d")]
     log = MemoryCallLog()
