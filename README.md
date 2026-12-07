@@ -10,7 +10,7 @@ Built for **ContextCon** (Meko by YugabyteDB × HackerEarth). It targets theme 0
 ![Python 3.12](https://img.shields.io/badge/python-3.12-blue)
 ![Next.js 15](https://img.shields.io/badge/next.js-15-black)
 
-> **Status (Nov 28, 2026): in development.** The data pipeline, backend, benchmark harness and UI are working. The detection agents, the Meko client and the LLM router are being built (Phase 2). Results, the demo link and the video are added once they exist. No number in this README is a placeholder dressed up as a result.
+> **Status (Dec 7, 2026): Phase 2 gate passed.** The agents, the Meko client and the LLM router run end to end on Meko Cloud, and the Phase 2 go/no-go gate passes (see [Benchmark](#benchmark)). The 10-seed benchmark, the demo link and the video come next. No number in this README is a placeholder dressed up as a result.
 
 ---
 
@@ -54,10 +54,10 @@ flowchart LR
 ```
 
 1. **Simulator.** Replays the event stream in time order at 1x to 500x speed onto an in-process bus.
-2. **Signal agents.** Score each event with fixed rules. Before scoring, each one checks the promoted attacker fingerprints with one `context_search`; a match adds a pattern boost. A score of 0.4 or more is written to Meko as a risk signal.
-3. **Case Analyst.** An account opens a case when its 24-hour risk, `1 − Π(1 − scoreᵢ)`, reaches 0.6. The Case Analyst then retrieves signals, fingerprints and playbooks and makes one LLM call that returns strict JSON. It records its reasoning, plan and case file in Meko.
+2. **Signal agents.** Score each event with fixed rules. A risky event is checked against the promoted attacker fingerprints, listed once per simulated hour and matched locally on ASN, IP /24, browser family and device; a match adds a pattern boost. A score of 0.4 or more is written to Meko as a risk signal.
+3. **Case Analyst.** An account opens a case when its 24-hour risk, `1 − Π(1 − scoreᵢ)`, reaches 0.6, at most once per 24 hours, with one exception: after a STEP_UP, an event matching a promoted fingerprint at the High band opens one more case, so memory learned in between can still BLOCK. The Case Analyst gathers the account's signals and fingerprints, searches the playbooks once, and makes one LLM call that returns strict JSON. It records the case file in Meko.
 4. **Pattern Librarian.** Drafts or updates a fingerprint from confirmed takeovers. A fingerprint needs confirmed cases on at least two different accounts, or one plus an attack-IP flag. A human approves it in the UI, and `memory_promote` makes it visible to every agent.
-5. **Night shift.** At the end of each simulated day, the Librarian runs Meko's self-learning loop: it finds weak searches, fills the gap, and verifies that the scores improved.
+5. **Night shift.** At the end of each simulated day, the Librarian runs Meko's self-learning loop: it finds weak searches, fills the gap, and verifies that the scores improved. Gate runs skip playbook fills, so every run reads the same playbooks.
 
 The LLM only wakes up for accounts that cross the risk threshold. The target is under 1 LLM call per 10 events, which keeps runs inside free-tier limits and makes benchmarks reproducible.
 
@@ -75,20 +75,21 @@ A **Reveal ground truth** toggle shows the planted campaigns; it is off in the m
 
 ## Meko feature map
 
-Every Meko primitive the project uses, and where it lives in the code. ✅ means built and 🚧 means in progress (Phase 2–4).
+Every Meko primitive the project uses, and where it lives in the code. ✅ means built and used in the Phase 2 gate run; 🚧 means in progress.
 
 | Meko primitive | Used for | Where |
 |---|---|---|
-| 4 datapacks (`si-signals`, `si-patterns`, `si-playbooks`, `si-ops`) | Raw signals kept apart from governed patterns, knowledge and ops | 🚧 `meko/` setup script |
-| `memory_add` | Risk signals (score ≥ 0.4); draft fingerprints | 🚧 `agents/` |
-| `context_search` | Pattern check per event (cached per infrastructure per simulated hour); Case Analyst retrieval | 🚧 `agents/` |
-| `memory_update` · `memory_promote` · `memory_delete_by_id` | Merge evidence into a fingerprint · approve → shared · reject | 🚧 `agents/` librarian, called from `POST /patterns/{id}/approve\|reject` ✅ (`api/main.py`, `api/hooks.py`) |
-| Two Meko identities (librarian = owner, field = contributor) | Field agents see a fingerprint only after it is promoted | 🚧 |
-| Knowledge base (`knowledgebase_upload_document`) | Fraud playbooks in `kb/` | 🚧 |
-| Conversations (`conversation_create`, `conversation_add_message`) | Case Analyst reasoning, plan and completed steps on every turn | 🚧 |
+| 4 datapacks (`si-signals`, `si-patterns`, `si-playbooks`, `si-ops`) | Raw signals kept apart from governed patterns, knowledge and ops | ✅ `meko/` |
+| `memory_add` | Risk signals (score ≥ 0.4); draft fingerprints | ✅ `agents/pipeline.py`, `agents/librarian.py` |
+| `context_search` | Case Analyst playbook retrieval (knowledge-base route, one search per case) | ✅ `agents/case_analyst.py` |
+| `memory_get_all` | Pattern check: promoted fingerprints listed once per simulated hour, matched locally | ✅ `agents/pipeline.py` |
+| `memory_update` · `memory_promote` · `memory_delete_by_id` | Merge evidence into a fingerprint · approve → shared · reject | ✅ `agents/librarian.py`, called from `POST /patterns/{id}/approve\|reject` (`api/main.py`, `api/hooks.py`) |
+| Two Meko identities (librarian = owner, field = contributor) | Field agents see a fingerprint only after it is promoted | ✅ `meko/client.py` |
+| Knowledge base (`knowledgebase_upload_document`) | Fraud playbooks in `kb/` | ✅ `agents/librarian.py` |
+| Conversations (`conversation_create`, `conversation_add_message`) | Case Analyst reasoning, plan and completed steps on every turn | ✅ off in bench runs (`--trace-turns` turns it on): Meko caps conversation writes per account |
 | `track_token_usage` | Token accounting per LLM call, mirrored in Postgres `llm_calls` | 🚧 `llm/` |
 | Artifacts (`artifact_put`, `artifact_get`) | Case file for every non-ALLOW decision | 🚧; today `GET /cases/{id}/artifact` ✅ serves a JSON case file built from Postgres |
-| Self-learning (`selflearning_status`, `_shortfalls`, `_query_log`, `_verify`) | Librarian night shift that closes its own knowledge gaps | 🚧; before/after scores in the `selflearning` table ✅ |
+| Self-learning (`selflearning_status`, `_shortfalls`, `_query_log`, `_verify`) | Librarian night shift that closes its own knowledge gaps | ✅ `agents/selflearn.py`; before/after scores in the `selflearning` table |
 | `conversation_get` | Plain-English trace, and resuming a killed case without repeating LLM calls | 🚧; `GET /cases/{id}/trace` ✅ falls back to a trace built from Postgres |
 | AMP Postgres | Transactional state (users, events, scores, cases, decisions, runs, metrics) | ✅ `api/db.py`, `alembic/` |
 
@@ -142,7 +143,19 @@ Every call uses the same model, Groq `openai/gpt-oss-120b` at temperature 0. A r
 
 Full protocol: [docs/methodology.md](docs/methodology.md). Internals: [docs/architecture.md](docs/architecture.md).
 
-**Results:** _pending Phase 5 (Dec 18–24)._ They will be reported as mean ± std across the 10 seeds, from `bench/results/summary.csv`, which the Results screen also reads.
+**Phase 2 go/no-go gate (Dec 7, 2026, one seed, Meko Cloud).** Run `e2e_b7053068` against baseline run `e2e_5f0ac9c0`:
+
+| Check | Threshold | Result |
+|---|---|---|
+| Campaigns caught before takeover | ≥ 10 of 15 | 13 of 15: every attack; the 2 misses are decoys that were stepped up |
+| Returning attackers stopped by memory | ≥ 3 of 5 | 3 of 5 |
+| Benign accounts blocked | ≤ 3 | 0 |
+| Benign accounts stepped up or blocked | ≤ baseline | 21 of 247, baseline 29 |
+| LLM calls that reached the provider | < 150 | 124 (91 decisions) |
+
+The two returning attackers not stopped were low-and-slow (ls_01r) and SIM-swap (ss_01r). The pipeline now opens a second case on a High-band fingerprint match after a STEP_UP, which should catch ls_01r; this is not yet confirmed by a run. ss_01r takes over through a support call before any login, so no infrastructure fingerprint can match in time: 4 of 5 is the ceiling on this data ([methodology](docs/methodology.md#known-limits)).
+
+**Benchmark results:** _pending Phase 5 (Dec 18–24)._ They will be reported as mean ± std across the 10 seeds, from `bench/results/summary.csv`, which the Results screen also reads.
 
 Reproduce:
 
@@ -226,6 +239,8 @@ docs/     architecture.md, methodology.md, build spec and phases
 
 - **Synthetic data.** The data is synthesized logins plus synthetic device, transaction and support layers, with 15 planted campaigns. That is good for a controlled comparison, but it is not proof of production performance.
 - **Small scale.** There are only 5 returning attackers, so the headline number has wide error bars.
+- **SIM swaps can't be stopped by memory.** A SIM-swap takeover happens on a support call, which has no infrastructure for a fingerprint to match. The system steps it up at the phone change instead.
+- **Free tiers.** Groq's free tier rejects the baseline's largest prompts (23 of 91 baseline decisions fell back to STEP_UP in the gate run), and Meko Cloud's free tier caps conversation writes, searches and saved test prompts.
 - **One model family.** Every decision uses gpt-oss-120b on Groq's free tier.
 - **Thin baselines.** Sampled users average about 6 logins of history, so behavioural baselines, such as usual login hours, are thin.
 
