@@ -48,7 +48,7 @@ The goal is to stop the returning attacker at the first probe, before any takeov
 
 ## What makes a fingerprint trustworthy
 
-Only promoted fingerprints count as confirmed knowledge. A fingerprint is promoted only if it cites at least 2 confirmed cases, or 1 confirmed case plus a known attack IP flag. This rule exists so that one false positive cannot poison every agent. Draft or unpromoted fingerprints are hints, never grounds for BLOCK on their own.
+Only promoted fingerprints count as confirmed knowledge. A fingerprint is promoted only if it cites confirmed cases on at least 2 different accounts, or 1 confirmed case plus a known attack IP flag. This rule exists so that one false positive cannot poison every agent. Draft or unpromoted fingerprints are hints, never grounds for BLOCK on their own.
 
 ## Partial matches and drift
 

@@ -142,6 +142,9 @@ class FingerprintDraft(_Frozen):
     behaviour: str
     response: str
     evidence_case_ids: list[str] = Field(default_factory=list)
+    # Distinct victims behind those cases, for the §7.6 guardrail: one account can open a case a day,
+    # so a two-day attack on one victim gave 2 cases. Empty on drafts written before this field.
+    evidence_user_ids: list[str] = Field(default_factory=list)
     attack_ip_flag: bool = False  # for the §7.6 promotion guardrail
 
     def memory_text(self) -> str:

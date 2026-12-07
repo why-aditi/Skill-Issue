@@ -45,9 +45,11 @@ MATCH_KEYS = ("asn", "ip_prefix", "device_fp")  # "overlapping infrastructure"; 
 
 
 def can_promote(draft: FingerprintDraft, cfg: AgentsConfig) -> bool:
-    """>= 2 confirmed cases, or 1 case plus an attack-IP flag (prevents one FP poisoning every agent)."""
+    """>= 2 confirmed victims, or 1 plus an attack-IP flag (prevents one FP poisoning every agent).
+    Victims, not cases: the aggregator opens one case per account per 24 h, so a two-day attack on one
+    account gave 2 cases. Drafts written before evidence_user_ids existed fall back to the case count."""
     lib = cfg.librarian
-    n = len(draft.evidence_case_ids)
+    n = len(set(draft.evidence_user_ids)) if draft.evidence_user_ids else len(draft.evidence_case_ids)
     return n >= lib.promote_min_cases or (draft.attack_ip_flag and n >= lib.promote_min_cases_with_attack_ip)
 
 
@@ -361,6 +363,7 @@ async def on_confirmed_case(
         behaviour="",
         response=RESPONSE,
         evidence_case_ids=[c.case_id],
+        evidence_user_ids=[c.user_id],
         attack_ip_flag=attack_ip,
     )
     draft = await _draft(skeleton, sus, llm, run_id)
@@ -411,9 +414,14 @@ async def _merge(
         if str(v) not in _infra_values(old, variants, k):
             variants.setdefault(k, []).append(v)
     evidence = [*old.evidence_case_ids, c.case_id]
+    users = list(old.evidence_user_ids)
+    if not users:  # draft written before evidence_user_ids: recover its victims from the case rows
+        users = [x.user_id for cid in old.evidence_case_ids if (x := repo.get_case(cid)) is not None]
+    users = list(dict.fromkeys([*users, c.user_id]))
     d = old.model_copy(
         update={
             "evidence_case_ids": evidence,
+            "evidence_user_ids": users,
             "confirmed_cases": len(evidence),
             "attack_ip_flag": old.attack_ip_flag or attack_ip,
         }
