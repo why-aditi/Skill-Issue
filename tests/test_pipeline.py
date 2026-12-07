@@ -210,6 +210,29 @@ async def test_playbook_writes_switch_reaches_the_night_shift(monkeypatch: pytes
     assert seen == [True, False]
 
 
+async def test_playbook_search_field_hands_the_field_client_to_the_analyst(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    seen: list[tuple[str, str | None]] = []
+
+    async def fake_decide(case: Case, *, meko: Any, run_id: str, search_meko: Any = None,
+                          **_: Any) -> DecisionRecord:
+        seen.append((meko.identity, search_meko.identity if search_meko is not None else None))
+        return DecisionRecord(case_id=case.case_id, run_id=run_id, decision=STEP_UP,
+                              decided_at=case.opened_at)
+
+    monkeypatch.setattr(case_analyst, "decide_case", fake_decide)
+    vics = [victim("u_b")]
+    for how, want in (("librarian", ("librarian", None)), ("field", ("librarian", "field"))):
+        bus = EventBus()
+        lib, _ = FakeMeko.pair()
+        p = pipeline(f"r6_{how}", "meko", bus, cfg=CFG, meko=lib, llm=FakeLLM([]), store=store_for(vics),
+                     playbook_search=how)
+        seen.clear()
+        await run(p, campaign("cs_01", vics), bus)
+        assert seen and set(seen) == {want}
+
+
 async def test_baseline_makes_no_meko_calls(decisions: list[Case]) -> None:
     vics = [victim("u_d")]
     log = MemoryCallLog()

@@ -436,7 +436,14 @@ def main() -> None:
     ap.add_argument("--playbook-writes", action="store_true",
                     help="let the night shift upload playbook gap fills (off by default: they change "
                          "dev-playbooks under the run being measured and pile up across runs)")
+    ap.add_argument("--playbook-search", choices=["librarian", "field"],
+                    help="which Meko key runs the Case Analyst's playbook search (default: "
+                         "SI_PLAYBOOK_SEARCH, else librarian). field: for when the librarian key's "
+                         "context_search quota is spent; the field account must be a member of the "
+                         "playbooks datapack")
     args = ap.parse_args()
+    if args.playbook_search:
+        os.environ["SI_PLAYBOOK_SEARCH"] = args.playbook_search
     if args.playbook_writes:
         os.environ["SI_PLAYBOOK_WRITES"] = "1"
     else:

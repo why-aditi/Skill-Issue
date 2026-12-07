@@ -375,6 +375,7 @@ class _CaseCtx:
     loop: asyncio.AbstractEventLoop | None = None
     t0: float = field(default_factory=time.perf_counter)
     record: DecisionRecord | None = None
+    search_meko: MekoClient | None = None  # playbook context_search only (None: `meko`)
 
 
 _CASES: dict[str, _CaseCtx] = {}
@@ -429,6 +430,7 @@ def build_case_analyst(
 ) -> CompiledStateGraph[Any, Any, Any, Any]:
     """Compile the Case Analyst graph. With no deps it is the Phase-1 stub (decide validates llm_raw)."""
     m = cast(MekoClient | None, ctx.meko if ctx else meko)
+    search_m = (ctx.search_meko if ctx else None) or m  # client for the one playbook context_search
     lm = cast(LLMClient | None, ctx.llm if ctx else llm)
     st = ctx.store if ctx else store
     ca = cfg.case_analyst
@@ -513,13 +515,13 @@ def build_case_analyst(
                 patterns = sorted(patterns, key=lambda p: -(p.score or 0.0))[:PATTERN_PLAYBOOK_LIMIT]
                 query = playbook_query(signals, events, ca.query_top_features)
                 key = (state["run_id"], case.opened_at.date().isoformat(), query)
-                if key not in _PLAYBOOKS:
+                if key not in _PLAYBOOKS and search_m is not None:
                     # Knowledge-base route, not "auto": with auto, Meko's router rarely returned the
                     # playbook chunks (8 of 31 searches had hits in run e2e_6441c636), while the live smoke
                     # test finds them with force_source="knowledge". Still a context_search, so Meko's
-                    # self-learning logs it.
+                    # self-learning logs it (under the identity that searched).
                     res = await asyncio.wait_for(
-                        meko.context_search(query, [datapack("playbooks")], force_source="knowledge",
+                        search_m.context_search(query, [datapack("playbooks")], force_source="knowledge",
                                             limit=ca.playbook_excerpts),
                         SEARCH_DEADLINE_S,
                     )
@@ -529,7 +531,7 @@ def build_case_analyst(
                         for h in res.hits
                         if h.datapack == datapack("playbooks")
                     ][: ca.playbook_excerpts]
-                playbooks = list(_PLAYBOOKS[key])
+                playbooks = list(_PLAYBOOKS.get(key, []))
             except (MekoError, TimeoutError) as exc:
                 log.warning("case %s: retrieval failed: %s", case.case_id, exc or type(exc).__name__)
                 error = True
@@ -773,20 +775,25 @@ async def decide_case(
     db: Callable[[], Any] | None = None,
     kill_after: Step | None = None,
     trace_turns: bool = True,
+    search_meko: MekoClient | None = None,
 ) -> DecisionRecord:
     """Decide one case (§7.5). `meko` is the LIBRARIAN identity client (None: no Meko, e.g. a pure
     baseline run). `prior_signals`: the account's signals this run (baseline prompt; Meko-mode
     fallback if si-signals returns nothing). `db`: sessionmaker for the decisions row.
     `kill_after` (or a one-shot `arm_chaos`) raises ChaosKill after that step; `resume_case` finishes.
     `trace_turns` off: no case conversation, so no per-step turns (4 conversation writes per case, which
-    Meko caps per account) and no token tracking on it; resume then re-runs the graph from the start."""
+    Meko caps per account) and no token tracking on it; resume then re-runs the graph from the start.
+    `search_meko`: the client for the one playbook context_search per case (None: `meko`). Meko counts
+    context_search per key for its lifetime, so the search can run on the field key when the librarian
+    key's quota is spent; that key must be able to read si-playbooks."""
     if kill_after is None and _chaos:
         kill_after = _chaos.pop()
     try:
         loop: asyncio.AbstractEventLoop | None = asyncio.get_running_loop()
     except RuntimeError:
         loop = None
-    ctx = _CaseCtx(case, mode, cfg, meko, llm, store, run_id, prior_signals, db, kill_after, loop=loop)
+    ctx = _CaseCtx(case, mode, cfg, meko, llm, store, run_id, prior_signals, db, kill_after, loop=loop,
+                   search_meko=search_meko)
     _CASES[case.case_id] = ctx
     if meko is not None:
         if not _default_meko or _default_meko[-1] is not meko:
