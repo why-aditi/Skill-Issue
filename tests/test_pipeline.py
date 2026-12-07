@@ -256,3 +256,21 @@ async def test_pipeline_honours_datapack_prefix(
     packs = {r.datapack for r in log.records if r.datapack}
     assert packs and all(d.startswith("dev-") for d in packs), packs
     assert any(r.tool == "memory_add" and r.datapack == "dev-signals" for r in log.records)
+
+
+def test_promoted_fingerprints_skip_ids_deleted_in_the_ui() -> None:
+    import asyncio
+    from types import SimpleNamespace
+
+    from agents.pipeline import DELETED_PROMOTED, promoted_fingerprints
+
+    gone = next(iter(DELETED_PROMOTED))
+    rows = [SimpleNamespace(memory_id=i, text=f"ATTACKER FINGERPRINT fp_{n} | asn=1", metadata={})
+            for n, i in (("old", gone), ("new", "m-live"))]
+
+    class Lib:
+        async def memory_get_all(self, *_: object, **__: object) -> SimpleNamespace:
+            return SimpleNamespace(memories=rows, total_pages=1)
+
+    fps = asyncio.run(promoted_fingerprints(Lib(), "dev-patterns"))
+    assert [f.memory_id for f in fps] == ["m-live"]
