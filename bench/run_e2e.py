@@ -441,7 +441,12 @@ def main() -> None:
                          "SI_PLAYBOOK_SEARCH, else librarian). field: for when the librarian key's "
                          "context_search quota is spent; the field account must be a member of the "
                          "playbooks datapack")
+    ap.add_argument("--playbook-datapack",
+                    help="datapack the Case Analyst's playbook search reads (default: SI_PLAYBOOK_DATAPACK, "
+                         "else <prefix>-playbooks); for a pack the searching key owns")
     args = ap.parse_args()
+    if args.playbook_datapack:
+        os.environ["SI_PLAYBOOK_DATAPACK"] = args.playbook_datapack
     if args.playbook_search:
         os.environ["SI_PLAYBOOK_SEARCH"] = args.playbook_search
     if args.playbook_writes:
