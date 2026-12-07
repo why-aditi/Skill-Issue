@@ -58,7 +58,7 @@ Results are reported as mean ± std across the 10 seeds.
 
 | Check | When | Pass if |
 |---|---|---|
-| Phase 2 go/no-go (`--gate`) | Dec 3 | ≥ 10 of 15 caught; ≥ 3 of 5 returning attackers stopped by memory; ≤ 3 benign accounts **blocked**; benign accounts stepped up or blocked no more than in the baseline run; < 150 LLM calls in the Meko run |
+| Phase 2 go/no-go (`--gate`) | Dec 3 | ≥ 10 of 15 caught; ≥ 3 of 5 returning attackers stopped by memory; ≤ 3 benign accounts **blocked**; benign accounts stepped up or blocked no more than in the baseline run; < 150 LLM calls in the Meko run (cache hits don't count) |
 | Spec §13 end-to-end (nightly) | every night | ≥ 12 of 15 caught; ≤ 2 benign accounts **blocked**; all 5 returning attackers stopped by memory; benign accounts stepped up or blocked no more than in the baseline run |
 
 Both checks need a baseline run to compare with: `--with-baseline` replays one first (Groq only, no Meko searches), or `--baseline-run-id` uses a stored one. Without one, the check fails.
