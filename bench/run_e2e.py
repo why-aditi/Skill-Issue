@@ -118,11 +118,19 @@ class E2EResult:
     mode: str = "meko"
     baseline_run_id: str | None = None
     baseline_benign_escalated: int | None = None
+    decoys_escalated: list[str] = field(default_factory=list)  # decoy campaigns not left alone
 
     @property
     def returning_earlier(self) -> int:
         """Information only since Dec 2026: not gated (see module docstring)."""
         return sum(r is not None and (o is None or r < o) for o, r in self.returning.values())
+
+    @property
+    def missed(self) -> list[str]:
+        """Attack campaigns not caught before takeover, then decoys that were escalated."""
+        return [c.campaign_id for c in self.campaigns if not c.caught] + [
+            f"{d} (decoy escalated)" for d in self.decoys_escalated
+        ]
 
     @property
     def returning_stopped(self) -> int:
@@ -223,13 +231,16 @@ def evaluate(
     benign = {e.user_id for e in events} - attacked
     attack_ids = {r.campaign_id for r in results}
     decoys = {e.truth.campaign_id for e in events if e.truth.campaign_id} - attack_ids
-    decoys_ok = sum(not ({e.user_id for e in events if e.truth.campaign_id == d} & escalated) for d in decoys)
+    decoys_hit = sorted(
+        d for d in decoys if {e.user_id for e in events if e.truth.campaign_id == d} & escalated
+    )
     seen = events_to_catch(events, decisions)
     rets = returns if returns is not None else returns_of()
     return E2EResult(
         run_id=run_id,
         total_campaigns=len(results) + len(decoys),
-        caught=sum(r.caught for r in results) + decoys_ok,
+        caught=sum(r.caught for r in results) + len(decoys) - len(decoys_hit),
+        decoys_escalated=decoys_hit,
         benign_blocked=len(blocked & benign),
         benign_escalated=len(escalated & benign),
         returning={r: (seen.get(o), seen[r]) for r, o in sorted(rets.items()) if r in seen},
@@ -405,7 +416,7 @@ def report(r: E2EResult, fails: list[str], title: str) -> str:
         f"  benign blocked            {r.benign_blocked}",
         f"  benign stepped up/blocked {r.benign_escalated}{pct}{base}",
         f"  llm calls (not cached)    {r.llm_calls}  (decisions {r.decisions})",
-        f"  missed: {', '.join(c.campaign_id for c in r.campaigns if not c.caught) or '-'}",
+        f"  missed: {', '.join(r.missed) or '-'}",
         "  PASS" if not fails else "  FAIL: " + "; ".join(fails),
     ]
     return "\n".join(lines)

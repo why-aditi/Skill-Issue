@@ -365,3 +365,15 @@ def test_original_with_a_money_block_does_not_count() -> None:
             _d("u_b", "BLOCK", 25, FP, "fp_fr")]
     # every block on the original must be memory's doing
     assert not _only(_ring(decs, {"fp_fr": {"u_a"}})).original_blocked_by_memory
+
+
+def test_missed_lists_escalated_decoys_too() -> None:
+    from types import SimpleNamespace
+
+    from bench.run_e2e import E2EResult
+
+    r = E2EResult(run_id="r", total_campaigns=3, caught=1, benign_blocked=0, benign_escalated=0,
+                  returning={}, llm_calls=0, decisions=0, decoys_escalated=["dc_01"],
+                  campaigns=[SimpleNamespace(campaign_id="cs_01", caught=True),  # type: ignore[list-item]
+                             SimpleNamespace(campaign_id="cs_02", caught=False)])
+    assert r.missed == ["cs_02", "dc_01 (decoy escalated)"]
