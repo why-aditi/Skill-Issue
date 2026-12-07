@@ -30,6 +30,7 @@ import re
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
+from pathlib import Path
 from typing import Any, Literal
 
 from agents import case_analyst, librarian
@@ -86,6 +87,14 @@ class Fingerprint:
     infra: frozenset[tuple[str, str]]  # key=value pairs, incl. Librarian-recorded variants
 
 
+# ponytail: a hand-kept list until Meko can delete promoted memories through MCP (GH #314)
+DELETED_PROMOTED = frozenset(
+    ln.split()[0]
+    for ln in (Path(__file__).parent.parent / "meko" / "deleted_promoted.txt").read_text().splitlines()
+    if ln.strip() and not ln.startswith("#")
+)
+
+
 async def promoted_fingerprints(meko: Any, patterns_dp: str) -> list[Fingerprint]:
     """Every promoted fingerprint in si-patterns. Meko's context_search never returns promoted memories
     (live check, Nov 2026) but memory_get_all(promoted=True) lists them for every member."""
@@ -95,7 +104,8 @@ async def promoted_fingerprints(meko: Any, patterns_dp: str) -> list[Fingerprint
         res = await meko.memory_get_all(patterns_dp, promoted=True, page=page, page_size=100)
         rows += res.memories
         pages, page = res.total_pages, page + 1
-    return [fingerprint_of(m.memory_id, m.text, m.metadata) for m in rows]
+    live = [m for m in rows if m.memory_id not in DELETED_PROMOTED]
+    return [fingerprint_of(m.memory_id, m.text, m.metadata) for m in live]
 
 
 def fingerprint_of(memory_id: str, text: str, metadata: dict[str, Any] | None = None) -> Fingerprint:
