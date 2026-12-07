@@ -6,6 +6,7 @@ import asyncio
 import json
 from collections.abc import Sequence
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -414,6 +415,36 @@ async def test_playbook_search_can_run_on_the_field_key(monkeypatch: pytest.Monk
     assert who == ["field"]
     assert "When BLOCK is justified" in llm.calls[0]["messages"][1]["content"]  # same playbook text
     assert rec.decision.action == "BLOCK"  # the promoted fingerprint is still listed by the librarian
+
+
+async def test_playbook_search_reads_the_datapack_override(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A contributor got 0 hits on the owner's knowledge-base documents, so the field key can search a pack
+    it owns, with the playbooks uploaded there under the field key."""
+    from agents import librarian
+    from agents.librarian import upload_playbooks
+
+    monkeypatch.setattr(librarian, "_playbooks", {})  # playbook_docs caches kb/ per process
+    meko, logger = await seeded()
+    field = FakeMeko("field", meko.backend, logger=logger)
+    await field.datapack_create("own-playbooks")
+    kb = tmp_path / "kb"
+    kb.mkdir()
+    (kb / "step-up-policy.md").write_text("## When BLOCK is justified\nPromoted fingerprint, new asn.")
+    await upload_playbooks(field, kb, pack="own-playbooks")
+    real, seen = field.context_search, []
+
+    async def spy(query: str, packs: list[str], **kw: Any) -> Any:
+        seen.append(packs)
+        return await real(query, packs, **kw)
+
+    monkeypatch.setattr(field, "context_search", spy)
+    monkeypatch.setenv("SI_PLAYBOOK_DATAPACK", "own-playbooks")
+    llm = FakeLLM([BLOCK])
+    await run(llm, meko, search_meko=field)
+    assert seen == [["own-playbooks"]]
+    assert "When BLOCK is justified" in llm.calls[0]["messages"][1]["content"]
 
 
 def test_pipeline_playbook_search_switch(monkeypatch: pytest.MonkeyPatch) -> None:

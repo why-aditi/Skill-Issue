@@ -105,6 +105,14 @@ async def listed_fingerprints(
     return _FINGERPRINTS[key]
 
 
+def playbook_search_pack() -> str:
+    """Datapack the Case Analyst's playbook search reads: SI_PLAYBOOK_DATAPACK, else si-playbooks (or
+    dev-playbooks). Override it when the searching key can't read the usual pack: on Meko Cloud a
+    contributor got 0 hits on knowledge-base documents the pack's owner uploaded (Dec 2026), so the field
+    key searches a pack it owns, with the playbooks uploaded under that key."""
+    return os.getenv("SI_PLAYBOOK_DATAPACK") or datapack("playbooks")
+
+
 class ChaosKill(RuntimeError):
     """Raised by the chaos switch after a node completes (§7 replay and resume demo)."""
 
@@ -515,21 +523,22 @@ def build_case_analyst(
                 patterns = sorted(patterns, key=lambda p: -(p.score or 0.0))[:PATTERN_PLAYBOOK_LIMIT]
                 query = playbook_query(signals, events, ca.query_top_features)
                 key = (state["run_id"], case.opened_at.date().isoformat(), query)
+                pack = playbook_search_pack()
                 if key not in _PLAYBOOKS and search_m is not None:
                     # Knowledge-base route, not "auto": with auto, Meko's router rarely returned the
                     # playbook chunks (8 of 31 searches had hits in run e2e_6441c636), while the live smoke
                     # test finds them with force_source="knowledge". Still a context_search, so Meko's
                     # self-learning logs it (under the identity that searched).
                     res = await asyncio.wait_for(
-                        search_m.context_search(query, [datapack("playbooks")], force_source="knowledge",
-                                            limit=ca.playbook_excerpts),
+                        search_m.context_search(query, [pack], force_source="knowledge",
+                                                limit=ca.playbook_excerpts),
                         SEARCH_DEADLINE_S,
                     )
                     searches += 1
                     _PLAYBOOKS[key] = [
                         Evidence(id=h.id, kind="playbook", text=h.text, score=h.score)
                         for h in res.hits
-                        if h.datapack == datapack("playbooks")
+                        if h.datapack == pack
                     ][: ca.playbook_excerpts]
                 playbooks = list(_PLAYBOOKS.get(key, []))
             except (MekoError, TimeoutError) as exc:

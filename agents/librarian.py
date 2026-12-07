@@ -563,11 +563,13 @@ def playbook_docs(kb_dir: Path = KB_DIR) -> dict[str, str]:
     return _playbooks
 
 
-async def upload_playbooks(meko: MekoClient, kb_dir: Path = KB_DIR) -> list[Document]:
-    """Upload every playbook to si-playbooks. Identical bytes are de-duplicated by Meko, but a CHANGED
-    file under the same name becomes a new document beside the old one: after editing kb/, reset the
-    datapack (or delete the old documents) before uploading, or both versions are retrieved."""
-    pack = datapack("playbooks")
+async def upload_playbooks(
+    meko: MekoClient, kb_dir: Path = KB_DIR, pack: str | None = None
+) -> list[Document]:
+    """Upload every playbook to `pack` (default si-playbooks). Identical bytes are de-duplicated by Meko,
+    but a CHANGED file under the same name becomes a new document beside the old one: after editing kb/,
+    reset the datapack (or delete the old documents) before uploading, or both versions are retrieved."""
+    pack = pack or datapack("playbooks")
     return [
         await meko.knowledgebase_upload_document(pack, name, content)
         for name, content in playbook_docs(kb_dir).items()
