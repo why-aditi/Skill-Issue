@@ -254,7 +254,10 @@ def test_baseline_comparison() -> None:
 
     r = with_baseline(meko, base_blocks)  # baseline blocked the return too: not memory's doing
     assert _only(r).failed_rules() == ["baseline blocked it too"] and r.returning_stopped == 0
-    assert "benign stepped up/blocked 1 > baseline 0" in gate_failures(r)
+    # One run's benign step-ups vs one baseline run are reported, not gated (bench.run gates the mean).
+    assert not any("benign" in f for f in gate_failures(r) + spec13_failures(r))
+    line = "benign stepped up/blocked 1 of 2 (50%); baseline 0 (run r_baseline; info only"
+    assert line in report(r, [], "t")
     with pytest.raises(ValueError, match="not a baseline run"):
         with_baseline(meko, meko)
 

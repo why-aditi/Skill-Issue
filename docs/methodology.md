@@ -54,16 +54,19 @@ Results are reported as mean ± std across the 10 seeds.
 - `bench/results/summary.csv`, one row per metric with baseline and Meko mean, std and n. The Results screen reads this file.
 - `lead_time_by_day.csv` and `runs.csv`.
 
-## Acceptance thresholds (`bench/run_e2e.py`)
+## Acceptance thresholds (`bench/run_e2e.py`, `bench/run.py`)
 
 | Check | When | Pass if |
 |---|---|---|
-| Phase 2 go/no-go (`--gate`) | Dec 3 | ≥ 10 of 15 caught; ≥ 3 of 5 returning attackers stopped by memory; ≤ 3 benign accounts **blocked**; benign accounts stepped up or blocked no more than in the baseline run; < 150 LLM calls in the Meko run (cache hits don't count) |
-| Spec §13 end-to-end (nightly) | every night | ≥ 12 of 15 caught; ≤ 2 benign accounts **blocked**; all 5 returning attackers stopped by memory; benign accounts stepped up or blocked no more than in the baseline run |
+| Phase 2 go/no-go (`--gate`) | Dec 3 | ≥ 10 of 15 caught; ≥ 3 of 5 returning attackers stopped by memory; ≤ 3 benign accounts **blocked**; < 150 LLM calls in the Meko run (cache hits don't count). Benign accounts stepped up or blocked are reported next to the baseline run's, not gated (see below) |
+| Spec §13 end-to-end (nightly) | every night | ≥ 12 of 15 caught; ≤ 2 benign accounts **blocked**; all 5 returning attackers stopped by memory; benign step-ups reported, not gated |
+| Benign friction (`bench/run.py`, `benign_check.json`) | after the 10 + 10 seeds | Mean benign accounts stepped up or blocked with Meko ≤ the baseline's mean, over the seeds with a valid run of both conditions (paired by seed) |
 
 Both checks need a baseline run to compare with: `--with-baseline` replays one first (Groq only, no Meko searches), or `--baseline-run-id` uses a stored one. Without one, the check fails.
 
 Why step-ups no longer count against the gate: almost all of them are one case, a login from a new ASN and a new device (signal 0.40, risk 0.64), where the analyst asks for MFA. That is defensible banking behaviour, and it is the same signal that catches our attacks at their first event. Requiring a second independent signal before opening a case removes them, but the dry run (`bench/dry_gate.py`) showed it loses the SIM-swap and stuffing catches. So blocks are limited in absolute terms, and step-ups are limited relative to the baseline: memory must not add friction for normal users. In run e2e_36251df1, 50 of 247 benign accounts (about 20%) were stepped up and none was blocked.
+
+Why the step-up comparison is over seeds, not one run: the Case Analyst re-decides borderline benign cases differently on every run. Each run's case ids are new, so no prompt is served from the cache, and gpt-oss on Groq at temperature 0 still varies on cases near the 0.6 confidence line. Runs e2e_b7053068 and e2e_97e8a597 had the same cases, trigger events and risk at open for every benign account, yet 21 and 28 benign accounts were stepped up. The 14 accounts that changed had signals-only prompts, with no playbook passage or fingerprint, and confidence between 0.40 and 0.85. A single run against a single baseline run would pass or fail on that noise, so the binding check compares means over 10 paired seeds, each with its own baseline run.
 
 Scoring rules for these checks:
 - **The 15 campaigns** are the 13 attack campaigns plus the 2 benign-travel decoys. A decoy counts as caught when none of its users is escalated.

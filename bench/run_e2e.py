@@ -367,22 +367,24 @@ def _memory_failures(r: E2EResult, need_stopped: int, max_blocked: int) -> list[
         fails.append(f"returning stopped by memory {r.returning_stopped}/{len(r.returns)} < {need_stopped}")
     if r.benign_blocked > max_blocked:
         fails.append(f"benign blocks {r.benign_blocked} > {max_blocked}")
-    if r.baseline_benign_escalated is not None and r.benign_escalated > r.baseline_benign_escalated:
-        b = r.baseline_benign_escalated
-        fails.append(f"benign stepped up/blocked {r.benign_escalated} > baseline {b}")
+    # Benign step-ups vs the baseline are reported, not gated, on a single run: the analyst re-decides
+    # borderline cases (confidence 0.4-0.85) differently on every run, about +-7 accounts on one seed
+    # (runs e2e_b7053068 and e2e_97e8a597: 21 and 28). The binding check is the mean over 10 paired
+    # seeds in bench.run (benign_check).
     return fails
 
 
 def spec13_failures(r: E2EResult) -> list[str]:
     """§13 nightly e2e: >=12/15 caught, <=2 benign blocks, all 5 returning stopped by memory,
-    benign escalations no more than baseline."""
+    benign escalations vs baseline reported (gated over seeds in bench.run)."""
     fails = [f"caught {r.caught}/{r.total_campaigns} < 12"] if r.caught < 12 else []
     return fails + _memory_failures(r, need_stopped=5, max_blocked=2)
 
 
 def gate_failures(r: E2EResult) -> list[str]:
     """Phase 2 go/no-go: >=10/15 caught, >=3/5 returning stopped by memory, <=3 benign blocked,
-    benign stepped up/blocked no more than baseline, <150 LLM calls that reach a provider."""
+    benign step-ups vs baseline reported (gated over seeds in bench.run), <150 LLM calls that reach
+    a provider."""
     fails = [f"caught {r.caught}/{r.total_campaigns} < 10"] if r.caught < 10 else []
     fails += _memory_failures(r, need_stopped=3, max_blocked=3)
     if r.llm_calls >= 150:
@@ -404,8 +406,8 @@ def _return_line(x: ReturnResult) -> str:
 def report(r: E2EResult, fails: list[str], title: str) -> str:
     n = r.benign_accounts
     pct = f" of {n} ({r.benign_escalated / n:.0%})" if n else ""
-    base = (f"; baseline {r.baseline_benign_escalated} (run {r.baseline_run_id})"
-            if r.baseline_run_id else "; no baseline")
+    base = (f"; baseline {r.baseline_benign_escalated} (run {r.baseline_run_id}; info only, "
+            "gated on the mean over seeds in bench.run)" if r.baseline_run_id else "; no baseline")
     lines = [
         f"{title} — run {r.run_id} ({r.mode})",
         f"  caught before takeover    {r.caught}/{r.total_campaigns}",
