@@ -30,7 +30,6 @@ import re
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
-from pathlib import Path
 from typing import Any, Literal
 
 from agents import case_analyst, librarian
@@ -87,25 +86,33 @@ class Fingerprint:
     infra: frozenset[tuple[str, str]]  # key=value pairs, incl. Librarian-recorded variants
 
 
-# ponytail: a hand-kept list until Meko can delete promoted memories through MCP (GH #314)
-DELETED_PROMOTED = frozenset(
-    ln.split()[0]
-    for ln in (Path(__file__).parent.parent / "meko" / "deleted_promoted.txt").read_text().splitlines()
-    if ln.strip() and not ln.startswith("#")
-)
+def this_run_pattern_ids(run_id: str) -> set[str] | None:
+    """Gate runs only (SI_FINGERPRINTS_THIS_RUN=1): ids of fingerprints this run drafted, from Postgres.
+    Meko can't delete promoted memories over MCP (GH #314), so every earlier run's fingerprints are
+    still listed and would block the next run's originals on day 1. None: no filter."""
+    if os.getenv("SI_FINGERPRINTS_THIS_RUN", "0") != "1":
+        return None
+    from sqlalchemy import select
+
+    from api.db import Pattern, SessionLocal
+
+    with SessionLocal() as s:
+        return set(s.scalars(select(Pattern.pattern_id).where(Pattern.features["run_id"].astext == run_id)))
 
 
-async def promoted_fingerprints(meko: Any, patterns_dp: str) -> list[Fingerprint]:
+async def promoted_fingerprints(meko: Any, patterns_dp: str, run_id: str | None = None) -> list[Fingerprint]:
     """Every promoted fingerprint in si-patterns. Meko's context_search never returns promoted memories
-    (live check, Nov 2026) but memory_get_all(promoted=True) lists them for every member."""
+    (live check, Nov 2026) but memory_get_all(promoted=True) lists them for every member. With `run_id`
+    on a gate run, only the fingerprints that run drafted (see this_run_pattern_ids)."""
     rows: list[Any] = []
     page, pages = 1, 1
     while page <= pages:
         res = await meko.memory_get_all(patterns_dp, promoted=True, page=page, page_size=100)
         rows += res.memories
         pages, page = res.total_pages, page + 1
-    live = [m for m in rows if m.memory_id not in DELETED_PROMOTED]
-    return [fingerprint_of(m.memory_id, m.text, m.metadata) for m in live]
+    fps = [fingerprint_of(m.memory_id, m.text, m.metadata) for m in rows]
+    keep = this_run_pattern_ids(run_id) if run_id else None
+    return fps if keep is None else [f for f in fps if f.pattern_id in keep]
 
 
 def fingerprint_of(memory_id: str, text: str, metadata: dict[str, Any] | None = None) -> Fingerprint:
@@ -239,7 +246,7 @@ class Pipeline:
         bucket = int(event.ts.timestamp() // (3600 * self.cfg.pattern_cache.ttl_sim_hours))
         if bucket not in self.pattern_cache:
             try:
-                fps = await promoted_fingerprints(self.field, datapack("patterns"))
+                fps = await promoted_fingerprints(self.field, datapack("patterns"), self.run_id)
                 self.pattern_cache = {bucket: fps}
             except MekoError as exc:
                 log.warning("pattern check failed for %s: %s", event.event_id, exc)

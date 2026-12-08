@@ -87,7 +87,7 @@ async def listed_fingerprints(
     key = (run_id, int(at.timestamp() // (3600 * cfg.pattern_cache.ttl_sim_hours)))
     if key not in _FINGERPRINTS:
         pack = datapack("patterns")
-        promoted = await asyncio.wait_for(promoted_fingerprints(meko, pack), SEARCH_DEADLINE_S)
+        promoted = await asyncio.wait_for(promoted_fingerprints(meko, pack, run_id), SEARCH_DEADLINE_S)
         drafts: list[Any] = []
         page, pages = 1, 1
         while page <= pages:

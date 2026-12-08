@@ -296,23 +296,28 @@ async def test_pipeline_honours_datapack_prefix(
     assert any(r.tool == "memory_add" and r.datapack == "dev-signals" for r in log.records)
 
 
-def test_promoted_fingerprints_skip_ids_deleted_in_the_ui() -> None:
+def test_gate_runs_list_only_this_runs_fingerprints(monkeypatch: pytest.MonkeyPatch) -> None:
     import asyncio
     from types import SimpleNamespace
 
-    from agents.pipeline import DELETED_PROMOTED, promoted_fingerprints
+    from agents import pipeline as pl
 
-    gone = next(iter(DELETED_PROMOTED))
-    rows = [SimpleNamespace(memory_id=i, text=f"ATTACKER FINGERPRINT fp_{n} | asn=1", metadata={})
-            for n, i in (("old", gone), ("new", "m-live"))]
+    rows = [SimpleNamespace(memory_id=f"m{n}", text=f"ATTACKER FINGERPRINT fp_{n} | asn=1", metadata={})
+            for n in ("old", "new")]
 
     class Lib:
         async def memory_get_all(self, *_: object, **__: object) -> SimpleNamespace:
             return SimpleNamespace(memories=rows, total_pages=1)
 
-    fps = asyncio.run(promoted_fingerprints(Lib(), "dev-patterns"))
-    assert [f.memory_id for f in fps] == ["m-live"]
+    def ids(run_id: str) -> set[str] | None:
+        return {"fp_new"} if pl.os.getenv("SI_FINGERPRINTS_THIS_RUN") == "1" else None
 
+    monkeypatch.setattr(pl, "this_run_pattern_ids", ids)
+    every = asyncio.run(pl.promoted_fingerprints(Lib(), "dev-patterns", "r6"))
+    assert [f.pattern_id for f in every] == ["fp_old", "fp_new"]  # off by default: cross-run memory
+    monkeypatch.setenv("SI_FINGERPRINTS_THIS_RUN", "1")
+    mine = asyncio.run(pl.promoted_fingerprints(Lib(), "dev-patterns", "r6"))
+    assert [f.pattern_id for f in mine] == ["fp_new"]
 
 def test_high_band_match_after_step_up_opens_one_more_case() -> None:
     """ls_01r in run e2e_b7053068: the fingerprint was promoted 2 min after the STEP_UP case, and the

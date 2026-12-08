@@ -453,6 +453,8 @@ def main() -> None:
         os.environ["SI_PLAYBOOK_WRITES"] = "1"
     else:
         os.environ.setdefault("SI_PLAYBOOK_WRITES", "0")  # read by agents.pipeline.build_pipeline_from_env
+    # Meko keeps earlier runs' promoted fingerprints (no MCP delete): score memory learned in this run
+    os.environ.setdefault("SI_FINGERPRINTS_THIS_RUN", "1")  # read by agents.pipeline.this_run_pattern_ids
     if args.trace_turns:
         os.environ["SI_TRACE_TURNS"] = "1"
     else:
