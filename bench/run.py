@@ -18,6 +18,10 @@ call could not be answered (LLMUnavailableError / quota) so the Case Analyst use
 Invalid runs are kept on disk (valid=false), excluded from the aggregates, and rerun next time; a
 quota failure also stops the loop so the rest of the seeds wait for tomorrow's limits.
 
+Environment: the same defaults as bench.run_e2e (`set_gate_env`): SI_PLAYBOOK_WRITES=0,
+SI_FINGERPRINTS_THIS_RUN=1, SI_TRACE_TURNS=0, plus --playbook-search / --playbook-datapack. Values
+already in the environment win; each record keeps the values it ran with under "env".
+
 Cache: §11 says "cache cleared between conditions so token counts are real"; this clears it before
 EVERY run (stricter) and uses its own directory llm/.cache/bench so the demo cache is never touched.
 
@@ -49,7 +53,7 @@ from statistics import mean, stdev
 from typing import Any
 
 from bench.export import MODES, RESULTS, RunMetric, aggregate
-from bench.run_e2e import Pipeline, run_e2e
+from bench.run_e2e import Pipeline, add_gate_env_args, gate_env, run_e2e, set_gate_env
 from bench.score import ESCALATE, Dec
 from data.schema import Event
 from llm import TIERS, CacheMissError, LLMError, LLMResult, LLMUnavailableError
@@ -274,6 +278,7 @@ async def run_seed(condition: str, seed: int, router: Any, results_dir: Path = R
         "benign_blocked": r.benign_blocked,
         "benign_escalated": r.benign_escalated,
         "metrics": [*map(list, r.metrics), ["decision_agreement", agreement, None]],
+        "env": gate_env(),
     }
     path = run_path(results_dir, condition, seed)
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -402,11 +407,13 @@ def main(argv: list[str] | None = None) -> None:
     ap.add_argument("--max-runs", type=int, help="run at most N new seeds (daily Groq quota)")
     ap.add_argument("--results-dir", type=Path, default=RESULTS)
     ap.add_argument("--aggregate-only", action="store_true")
+    add_gate_env_args(ap)
     args = ap.parse_args(argv)
     if args.ablation and args.mode != "meko":
         ap.error("--ablation no-promotion needs --mode meko")
     condition = ABLATION if args.ablation else args.mode
     if not args.aggregate_only:
+        set_gate_env(args)  # same defaults as bench.run_e2e: no playbook uploads, this run's fingerprints
         router = LLMRouter.from_env(cache_dir=BENCH_CACHE_DIR, allow_fallback=False, cache_only=False)
         try:
             asyncio.run(

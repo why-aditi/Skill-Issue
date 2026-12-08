@@ -9,7 +9,7 @@ from typing import Any
 import pytest
 
 import bench.run as br
-from bench.run_e2e import E2EResult
+from bench.run_e2e import GATE_ENV, E2EResult
 from bench.score import Dec
 from data.schema import Event, Truth
 from llm import FakeLLM, LLMResult, LLMUnavailableError
@@ -253,3 +253,33 @@ def test_main_aggregate_only(tmp_path: Path) -> None:
     assert (tmp_path / "summary.csv").exists()
     with pytest.raises(SystemExit):
         br.main(["--mode", "baseline", "--ablation", "no-promotion", "--aggregate-only"])
+
+
+def test_main_sets_the_gate_run_env_defaults(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """bench.run measures runs like bench.run_e2e: no playbook uploads, this run's fingerprints only."""
+    import os
+
+    for k in GATE_ENV:  # setenv first so monkeypatch restores (removes) what main() sets
+        monkeypatch.setenv(k, "")
+        monkeypatch.delenv(k)
+    monkeypatch.setenv("SI_TRACE_TURNS", "1")  # already set: kept
+    seen: dict[str, Any] = {}
+
+    async def fake_run_condition(condition: str, seeds: list[int], router: Any, **_: Any) -> None:
+        seen.update(condition=condition, env=br.gate_env())
+
+    class Router:
+        def close(self) -> None:
+            pass
+
+    monkeypatch.setattr(br, "run_condition", fake_run_condition)
+    monkeypatch.setattr(br.LLMRouter, "from_env", classmethod(lambda cls, **_: Router()))
+    with pytest.raises(SystemExit):  # seed 1 has no record
+        br.main(["--mode", "meko", "--seeds", "1", "--results-dir", str(tmp_path),
+                 "--playbook-search", "field", "--playbook-datapack", "si-playbooks"])
+    assert seen["condition"] == "meko"
+    assert seen["env"]["SI_PLAYBOOK_WRITES"] == "0" and seen["env"]["SI_FINGERPRINTS_THIS_RUN"] == "1"
+    assert seen["env"]["SI_TRACE_TURNS"] == "1"
+    assert seen["env"]["SI_PLAYBOOK_SEARCH"] == "field"
+    assert seen["env"]["SI_PLAYBOOK_DATAPACK"] == "si-playbooks"
+    assert os.environ["SI_PLAYBOOK_WRITES"] == "0"
