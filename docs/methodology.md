@@ -101,7 +101,7 @@ uv run python -m bench.run --mode baseline --seeds 1..10 --max-runs 4
 uv run python -m bench.run --mode meko --seeds 1..10 --playbook-search field --playbook-datapack si-playbooks
 ```
 
-`bench.run` sets the same environment as `bench.run_e2e`: no night-shift playbook uploads (`SI_PLAYBOOK_WRITES=0`), only fingerprints learned in the run (`SI_FINGERPRINTS_THIS_RUN=1`) and no per-step conversation turns. A value already set in the environment wins, and each run record keeps the values it ran with under `env`.
+`bench.run` sets the same environment as `bench.run_e2e`: no night-shift playbook uploads (`SI_PLAYBOOK_WRITES=0`), only fingerprints learned in the run (`SI_FINGERPRINTS_THIS_RUN=1`) and no per-step conversation turns. A value already set in the environment wins, and each run record keeps the values it ran with under `env`. A run stops at its first LLM call that can't be answered (Groq's daily token limit is the usual cause): it is invalid from that call on, so the rest of the replay would only spend Meko searches and Groq tokens. Its record has `aborted` set and no scores, and the next invocation reruns that seed.
 
 ## Known limits
 

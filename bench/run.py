@@ -14,9 +14,11 @@ bench/results/runs/<condition>_seed<NN>.json (+ .decisions.jsonl for bench/judge
 Validity (§11 "Groq 70B only"): the router is built with allow_fallback=False and wrapped in
 GuardedLLM. A run is INVALID if any LLM answer came from anything other than
 the default tier's first-choice Groq model or fell back, if any llm_calls row of the run did, or if a
-call could not be answered (LLMUnavailableError / quota) so the Case Analyst used its STEP_UP fallback.
-Invalid runs are kept on disk (valid=false), excluded from the aggregates, and rerun next time; a
-quota failure also stops the loop so the rest of the seeds wait for tomorrow's limits.
+call could not be answered (LLMUnavailableError / quota). The guard stops the replay at that first
+unanswered call (`RunAborted`): the run is invalid already, and every further case would spend Meko
+searches and the rest of the day's Groq tokens. Invalid runs are kept on disk (valid=false), excluded
+from the aggregates, and rerun next time; a quota failure also stops the loop so the rest of the seeds
+wait for tomorrow's limits.
 
 Environment: the same defaults as bench.run_e2e (`set_gate_env`): SI_PLAYBOOK_WRITES=0,
 SI_FINGERPRINTS_THIS_RUN=1, SI_TRACE_TURNS=0, plus --playbook-search / --playbook-datapack. Values
@@ -86,6 +88,18 @@ def parse_seeds(spec: str) -> list[int]:
 
 
 # ---- LLM guard ----------------------------------------------------------------
+class RunAborted(Exception):  # noqa: N818 - reads as what happened to the run
+    """The guard stopped the replay: an LLM call could not be answered (e.g. Groq's tokens-per-day
+    limit), so the run is invalid whatever happens next and every further case would only spend Meko
+    searches and LLM calls. Not an LLMError, so the Case Analyst's STEP_UP fallback doesn't catch it;
+    the guard raises it again on every later call, so a broad `except` in the night shift or the
+    Librarian only delays the stop to the next call."""
+
+    def __init__(self, run_id: str | None, reason: str) -> None:
+        super().__init__(reason)
+        self.run_id, self.reason = run_id, reason
+
+
 @dataclass
 class GuardedLLM:
     """Delegates to an LLMRouter-like `inner`; records what validity and demo mode need.
@@ -101,13 +115,21 @@ class GuardedLLM:
     unavailable: list[str] = field(default_factory=list)  # no answer (quota, outage, cache miss)
     other_errors: list[str] = field(default_factory=list)  # e.g. LLMOutputError (still Groq 70B)
     decisions: list[dict[str, Any]] = field(default_factory=list)
+    abort: bool = False  # stop the replay at the first unanswered call (`RunAborted`); on in run_seed
+    aborted: RunAborted | None = None
 
     async def complete(self, messages: list[dict[str, str]], **kw: Any) -> LLMResult:
         purpose = kw.get("purpose", "?")
+        if self.aborted is not None:
+            self.aborted.run_id = self.aborted.run_id or kw.get("run_id")
+            raise self.aborted
         try:
             r: LLMResult = await self.inner.complete(messages, **kw)
         except (LLMUnavailableError, CacheMissError) as e:
             self.unavailable.append(f"{purpose}: {type(e).__name__}: {e}")
+            if self.abort:
+                self.aborted = RunAborted(kw.get("run_id"), self.unavailable[-1])
+                raise self.aborted from e
             raise
         except LLMError as e:
             self.other_errors.append(f"{purpose}: {type(e).__name__}: {e}")
@@ -255,37 +277,52 @@ def is_done(results_dir: Path, condition: str, seed: int) -> bool:
 
 
 async def run_seed(condition: str, seed: int, router: Any, results_dir: Path = RESULTS) -> dict[str, Any]:
-    """One full scored run for (condition, seed); writes and returns its record."""
+    """One full scored run for (condition, seed); writes and returns its record. A run the guard stops
+    (`RunAborted`) is recorded as invalid with `aborted` set and no scores."""
     await asyncio.to_thread(prepare_data, seed)
     router.clear_cache()
-    guard = GuardedLLM(router)
-    r = await run_e2e(condition, make_pipeline(condition, guard), seed)
-    reasons, agreement = await asyncio.to_thread(finalize_db, r.run_id, guard.invalid_reasons)
-    rec: dict[str, Any] = {
-        "run_id": r.run_id,
-        "condition": condition,
-        "seed": seed,
-        "valid": not reasons,
-        "invalid_reasons": reasons,
-        "quota_exhausted": bool(guard.unavailable),
-        "llm_live_calls": guard.live_calls,
-        "llm_cache_hits": guard.cache_hits,
-        "llm_other_errors": guard.other_errors,
-        "caught": r.caught,
-        "total_campaigns": r.total_campaigns,
-        "returning_earlier": r.returning_earlier,
-        "returning_stopped": r.returning_stopped,
-        "benign_blocked": r.benign_blocked,
-        "benign_escalated": r.benign_escalated,
-        "metrics": [*map(list, r.metrics), ["decision_agreement", agreement, None]],
-        "env": gate_env(),
-    }
+    guard = GuardedLLM(router, abort=True)
+    rec: dict[str, Any]
+    try:
+        r = await run_e2e(condition, make_pipeline(condition, guard), seed)
+    except RunAborted as e:
+        run_id = e.run_id
+        reasons = guard.invalid_reasons
+        if run_id is not None:
+            reasons, _ = await asyncio.to_thread(finalize_db, run_id, reasons)
+        print(f"{condition} seed {seed}: stopped at the first unanswered LLM call ({e.reason[:200]})")
+        rec = {"run_id": run_id, "condition": condition, "seed": seed, "valid": False,
+               "invalid_reasons": reasons, "aborted": e.reason}
+    else:
+        run_id = r.run_id
+        reasons, agreement = await asyncio.to_thread(finalize_db, run_id, guard.invalid_reasons)
+        rec = {
+            "run_id": run_id,
+            "condition": condition,
+            "seed": seed,
+            "valid": not reasons,
+            "invalid_reasons": reasons,
+            "caught": r.caught,
+            "total_campaigns": r.total_campaigns,
+            "returning_earlier": r.returning_earlier,
+            "returning_stopped": r.returning_stopped,
+            "benign_blocked": r.benign_blocked,
+            "benign_escalated": r.benign_escalated,
+            "metrics": [*map(list, r.metrics), ["decision_agreement", agreement, None]],
+        }
+    rec.update(
+        quota_exhausted=bool(guard.unavailable),
+        llm_live_calls=guard.live_calls,
+        llm_cache_hits=guard.cache_hits,
+        llm_other_errors=guard.other_errors,
+        env=gate_env(),
+    )
     path = run_path(results_dir, condition, seed)
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(rec, indent=1, default=str))
     with path.with_suffix(".decisions.jsonl").open("w") as f:
         for d in guard.decisions:
-            f.write(json.dumps({"condition": condition, "seed": seed, **d, "run_id": r.run_id}) + "\n")
+            f.write(json.dumps({"condition": condition, "seed": seed, **d, "run_id": run_id}) + "\n")
     return rec
 
 

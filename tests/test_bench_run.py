@@ -47,13 +47,35 @@ async def test_guard_flags_other_provider_fallback_and_unavailable() -> None:
             return GROQ.model_copy(update={"fell_back": True})
         return "plain"  # FakeLLM answers as provider "fake"
 
-    g = br.GuardedLLM(FakeLLM(responder))
+    g = br.GuardedLLM(FakeLLM(responder))  # demo mode: counts every miss, never stops
     await g.complete([], purpose="other")
     await g.complete([], purpose="fb")
     with pytest.raises(LLMUnavailableError):
         await g.complete([], purpose="quota")
     assert len(g.violations) == 2 and len(g.unavailable) == 1
     assert "fake/fake" in g.violations[0]
+
+
+async def test_guard_stops_the_run_at_the_first_unanswered_call() -> None:
+    """Groq's daily limit: the first unanswered call raises RunAborted (not an LLMError, so the Case
+    Analyst's fallback can't swallow it) and every later call raises it again without reaching Groq."""
+    from llm import LLMError
+
+    def responder(messages: Any, purpose: str) -> Any:
+        if purpose == "quota":
+            raise LLMUnavailableError("tokens per day (TPD): Limit 200000")
+        return "plain"
+
+    inner = FakeLLM(responder)
+    g = br.GuardedLLM(inner, abort=True)
+    with pytest.raises(br.RunAborted) as e:
+        await g.complete([], purpose="quota")  # e.g. a Librarian call without a run id
+    assert not isinstance(e.value, LLMError) and e.value.run_id is None and "TPD" in e.value.reason
+    calls = inner.call_count
+    with pytest.raises(br.RunAborted) as again:
+        await g.complete([], purpose="case_analyst", run_id="r9")
+    assert again.value is e.value and again.value.run_id == "r9" and inner.call_count == calls
+    assert len(g.unavailable) == 1
 
 
 def test_condition_config_ablation_disables_promotion() -> None:
@@ -139,6 +161,7 @@ def faked(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
         return on_event
 
     def finalize(run_id: str, reasons: list[str]) -> tuple[list[str], float]:
+        state.setdefault("finalized", []).append(run_id)
         return reasons, 0.75
 
     class Router:
@@ -183,6 +206,8 @@ async def test_invalid_run_is_rerun_and_quota_stops_loop(faked: dict[str, Any], 
     faked["llm_reply"] = LLMUnavailableError("groq: 429 daily limit")
     done = await br.run_condition("meko", [1, 2], router, results_dir=tmp_path)
     assert len(done) == 1 and not done[0]["valid"] and done[0]["quota_exhausted"]
+    assert done[0]["run_id"] == "run1" and "429 daily limit" in done[0]["aborted"]
+    assert "metrics" not in done[0] and faked["finalized"] == ["run1"]
     assert not br.is_done(tmp_path, "meko", 1)
     faked["llm_reply"] = GROQ.model_copy(
         update={"provider": "mistral", "model": "mistral/mistral-small-2503"}
@@ -283,3 +308,17 @@ def test_main_sets_the_gate_run_env_defaults(monkeypatch: pytest.MonkeyPatch, tm
     assert seen["env"]["SI_PLAYBOOK_SEARCH"] == "field"
     assert seen["env"]["SI_PLAYBOOK_DATAPACK"] == "si-playbooks"
     assert os.environ["SI_PLAYBOOK_WRITES"] == "0"
+
+
+async def test_run_aborted_passes_through_the_case_analyst() -> None:
+    """The Case Analyst catches LLMError for its STEP_UP fallback; RunAborted must reach the replay."""
+    from tests.test_case_analyst import run
+
+    class Spent:
+        call_count = 0
+
+        async def complete(self, messages: Any, **kw: Any) -> Any:
+            raise br.RunAborted(kw.get("run_id"), "tokens per day (TPD)")
+
+    with pytest.raises(br.RunAborted):
+        await run(Spent(), None, mode="baseline")
