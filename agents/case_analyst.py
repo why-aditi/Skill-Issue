@@ -4,7 +4,8 @@
 - retrieve: Meko mode -> this run's signals for the account (in process), every fingerprint in
   si-patterns (promoted list + drafts, listed once per sim hour) matched locally on the latest login's
   infra, and ONE context_search on si-playbooks (top 3 features), cached per run, sim day and query.
-  Baseline mode -> no Meko search: every prior signal and the full kb/ text (§11).
+  Baseline mode -> no Meko search: every prior signal and the full kb/ text (§11), cut to the
+  baseline prompt cap in `decide` (agents.prompts.baseline_prompt_budget, 6,000 by default).
 - decide: ONE `llm.complete(json_mode=True, schema=CaseDecision)` (the router does the one repair
   retry). Invalid output / LLM down -> `fallback` forces STEP_UP with llm_error (never ALLOW).
 - record: track_token_usage, artifact_put of the case file for non-ALLOW, optional decisions row.
@@ -32,7 +33,7 @@ import re
 import time
 from collections.abc import Callable, Coroutine, Sequence
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Annotated, Any, Literal, TypedDict, cast
 
@@ -43,7 +44,7 @@ from pydantic import BaseModel, ValidationError
 from agents.config import AgentsConfig
 from agents.contracts import Case, CaseDecision, DecisionRecord, Signal
 from agents.ports import LLMPort, MekoPort, ProfileStore
-from agents.prompts import Evidence, build_messages
+from agents.prompts import Evidence, baseline_prompt_budget, build_messages
 from data.schema import Event, UserProfile
 from llm.models import LLMClient, LLMError, LLMOutputError
 from meko.client import MekoClient, MekoError
@@ -56,7 +57,6 @@ Mode = Literal["meko", "baseline"]
 STEPS: tuple[Step, ...] = ("gather", "retrieve", "decide", "record")
 KB_DIR = Path(__file__).resolve().parent.parent / "kb"
 MEKO_PROMPT_BUDGET = 6_000  # §8: hard cap on Case Analyst input tokens in Meko mode
-BASELINE_WINDOW_TOKENS = 128_000  # llama-3.3-70b 131k window minus room for the answer
 BASELINE_HISTORY_HOURS = 24 * 365  # "all of the account's events"
 SIGNAL_LIMIT = 10
 PATTERN_PLAYBOOK_LIMIT = 10
@@ -499,7 +499,8 @@ def build_case_analyst(
             mine = [s for s in (ctx.prior_signals if ctx else ()) if s.scored.user_id == case.user_id]
             signals = [_signal_evidence(s) for s in sorted(mine, key=lambda s: s.scored.ts)]
             playbooks = kb_sections()
-            how = "baseline: raw history, every prior signal and the full playbook text (no Meko search)"
+            how = ("baseline: raw history, every prior signal and the full playbook text, cut to the "
+                   "prompt cap (no Meko search)")
         elif m is not None:
             meko = m
             # Search budget (Meko Cloud counts retrievals; ~273 per full run before Dec 2026): one
@@ -590,8 +591,9 @@ def build_case_analyst(
                 patterns=state.get("pattern_matches", []),
                 playbooks=state.get("playbook_excerpts", []),
                 mode=mode,
-                budget=MEKO_PROMPT_BUDGET if mode == "meko" else BASELINE_WINDOW_TOKENS,
+                budget=MEKO_PROMPT_BUDGET if mode == "meko" else baseline_prompt_budget(),
                 notes=notes,
+                recent_after=case.opened_at - timedelta(hours=ca.gather_hours),
             )
             out["truncated"] = truncated
             out["prompt_hash"] = hashlib.sha256(json.dumps(msgs, sort_keys=True).encode()).hexdigest()

@@ -1,19 +1,45 @@
 """Case Analyst prompt (spec §7.5 prompt contract), kept consistent with kb/step-up-policy.md.
 
 `build_messages` renders the evidence and trims it to a token budget: 6,000 input tokens in Meko
-mode (§8 context budget); in baseline mode only the model window, cut oldest-first (§11).
+mode (§8 context budget). Baseline gets the same budget by default (`baseline_prompt_budget`): its
+uncapped prompt (whole history plus all of kb/) was over Groq's free-tier per-request limit for about
+a quarter of its cases, and those cases fell back to STEP_UP, which made the run invalid.
 """
 
 from __future__ import annotations
 
 import json
 import math
+import os
 from collections.abc import Sequence
+from datetime import datetime
 from typing import Any, Literal
 
 from pydantic import BaseModel
 
 from data.schema import Event, UserProfile
+
+# Baseline prompt cap, in `est_tokens` units. Default: Meko's 6,000, which fits Groq's free tier (every
+# Meko-mode call of the gate runs was answered). SI_BASELINE_PROMPT_TOKENS overrides it, e.g. with a
+# paid Groq tier, where the uncapped prompt fits the model window.
+BASELINE_PROMPT_TOKENS = 6_000
+# kb/ files the baseline keeps longest when it has to cut playbook text (the rest go first, in reverse
+# order, last section first): the step-up policy, then the false-positive guidance.
+BASELINE_PLAYBOOK_PRIORITY = ("step-up-policy.md", "false-positive-guide.md", "ato-typology.md")
+
+
+def baseline_prompt_budget() -> int:
+    return int(os.getenv("SI_BASELINE_PROMPT_TOKENS") or BASELINE_PROMPT_TOKENS)
+
+
+def _playbook_rank(x: Evidence) -> tuple[int, int]:
+    """Higher = cut later. Files in BASELINE_PLAYBOOK_PRIORITY rank by position; within a file, earlier
+    sections rank higher."""
+    name, _, n = x.id.partition("#")
+    pos = BASELINE_PLAYBOOK_PRIORITY.index(name) if name in BASELINE_PLAYBOOK_PRIORITY else len(
+        BASELINE_PLAYBOOK_PRIORITY)
+    return (-pos, -int(n) if n.isdigit() else 0)
+
 
 EvidenceKind = Literal["event", "signal", "fingerprint", "playbook"]
 
@@ -146,21 +172,33 @@ def build_messages(
     mode: Literal["meko", "baseline"],
     budget: int,
     notes: Sequence[str] = (),
+    recent_after: datetime | None = None,
 ) -> tuple[list[dict[str, str]], bool]:
     """Messages within `budget` tokens, and whether anything had to be cut.
 
     Meko mode drops the weakest context first (lowest-ranked playbook passage, lowest-score signal,
-    weakest fingerprint) and shows no raw event list (§7.5 contract). Baseline shows everything and
-    cuts oldest-first (events, then signals) only past the model window (§11)."""
-    ev, sg, pt, pb = list(events), list(signals), list(patterns), list(playbooks)
-    pools: list[list[Any]]
+    weakest fingerprint) and shows no raw event list (§7.5 contract). Baseline shows everything it fits
+    and cuts in this order: events before `recent_after` (Meko's gather window), oldest first; playbook
+    sections, lowest `_playbook_rank` first; signals, oldest first; the remaining events, oldest first."""
+    ev: list[Any] = list(events)
+    sg: list[Any] = list(signals)
+    pt: list[Any] = list(patterns)
+    pb: list[Any] = list(playbooks)
+    drop: list[tuple[list[Any], Any]]
     if mode == "meko":
         sg.sort(key=lambda s: s.score or 0.0)
         pt.sort(key=lambda p: p.score or 0.0)
         pb.reverse()
-        pools = [pb, sg, pt]
+        drop = [(pb, x) for x in pb] + [(sg, x) for x in sg] + [(pt, x) for x in pt]
     else:
-        pools = [ev, sg]  # chronological lists: pop(0) drops the oldest
+        old = [e for e in ev if recent_after is not None and e.ts < recent_after]
+        recent = [e for e in ev if not (recent_after is not None and e.ts < recent_after)]
+        drop = (
+            [(ev, e) for e in old]
+            + [(pb, x) for x in sorted(pb, key=_playbook_rank)]
+            + [(sg, s) for s in sg]
+            + [(ev, e) for e in recent]
+        )
 
     def render() -> list[dict[str, str]]:
         order = (lambda xs: xs) if mode == "baseline" else (lambda xs: list(reversed(xs)))
@@ -169,8 +207,10 @@ def build_messages(
         )
 
     msgs, truncated = render(), False
-    while est_tokens(msgs) > budget and any(pools):
-        next(p for p in pools if p).pop(0)
+    for pool, item in drop:
+        if est_tokens(msgs) <= budget:
+            break
+        pool.remove(item)
         truncated = True
         msgs = render()
     if truncated:

@@ -330,6 +330,16 @@ def score_stored(run_id: str) -> E2EResult:
     return evaluate(run_id, events, decs, n_llm, pattern_users=pattern_users, mode=mode)
 
 
+
+def _run_config(mode: str) -> dict[str, Any]:
+    """runs.config for an e2e run; baseline runs record their prompt cap (SI_BASELINE_PROMPT_TOKENS)."""
+    from agents.prompts import baseline_prompt_budget
+
+    cfg: dict[str, Any] = {"e2e": True}
+    if mode == "baseline":
+        cfg["baseline_prompt_tokens"] = baseline_prompt_budget()
+    return cfg
+
 async def run_e2e(mode: str = "meko", pipeline: Pipeline | None = None, seed: int = 42) -> E2EResult:
     """One full replay of Postgres `events` (instant speed) through the pipeline, scored."""
     from api import hooks
@@ -338,7 +348,8 @@ async def run_e2e(mode: str = "meko", pipeline: Pipeline | None = None, seed: in
     events = await asyncio.to_thread(load_events)
     run_id = f"e2e_{uuid4().hex[:8]}"
     with SessionLocal() as s:
-        s.add(Run(run_id=run_id, mode=mode, seed=seed, started_at=datetime.now(UTC), config={"e2e": True}))
+        s.add(Run(run_id=run_id, mode=mode, seed=seed, started_at=datetime.now(UTC),
+                  config=_run_config(mode)))
         s.commit()
     bus = EventBus()
     on_event = (pipeline or hooks.pipeline)(run_id, mode, bus)
