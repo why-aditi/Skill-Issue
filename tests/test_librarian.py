@@ -134,6 +134,26 @@ async def test_draft_without_victims_recovers_them_from_cases_on_merge() -> None
     assert d2 is not None and d2.evidence_user_ids == ["u_a", "u_b"]
 
 
+async def test_gate_run_drafts_anew_instead_of_merging_into_another_runs_fingerprint(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """With SI_FINGERPRINTS_THIS_RUN=1 a run sees only fingerprints whose row names it. Merging into an
+    earlier run's fingerprint keeps that run's id, so the run would never see what it learned."""
+    s = setup()
+    old = await on_confirmed_case("c_001", **s["kw"], run_id="r0")  # left over from an earlier run
+    assert old is not None and s["repo"].get_pattern(old.pattern_id).features["run_id"] == "r0"
+    monkeypatch.setenv("SI_FINGERPRINTS_THIS_RUN", "1")
+    new = await on_confirmed_case("c_002", **s["kw"])  # run r1, same infrastructure
+    assert new is not None and new.pattern_id != old.pattern_id
+    assert new.evidence_case_ids == ["c_002"]
+    assert s["repo"].get_pattern(new.pattern_id).features["run_id"] == "r1"
+    assert s["repo"].get_pattern(old.pattern_id).source_case_ids == ["c_001"]  # left alone
+    # Within one run it still merges.
+    s["repo"].cases["c_009"] = s["cases"]["u_a"].model_copy(update={"case_id": "c_009", "opened_at": at(26)})
+    again = await on_confirmed_case("c_009", **s["kw"])
+    assert again is not None and again.pattern_id == new.pattern_id
+
+
 async def test_one_case_plus_attack_ip_flag_can_promote() -> None:
     s = setup(attack_ip=True)
     d = await on_confirmed_case("c_001", **s["kw"])

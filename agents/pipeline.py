@@ -90,7 +90,7 @@ def this_run_pattern_ids(run_id: str) -> set[str] | None:
     """Gate runs only (SI_FINGERPRINTS_THIS_RUN=1): ids of fingerprints this run drafted, from Postgres.
     Meko can't delete promoted memories over MCP (GH #314), so every earlier run's fingerprints are
     still listed and would block the next run's originals on day 1. None: no filter."""
-    if os.getenv("SI_FINGERPRINTS_THIS_RUN", "0") != "1":
+    if not librarian.fingerprints_this_run():
         return None
     from sqlalchemy import select
 

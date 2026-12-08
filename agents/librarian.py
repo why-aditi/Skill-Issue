@@ -20,6 +20,7 @@ import asyncio
 import importlib
 import ipaddress
 import logging
+import os
 import uuid
 from collections import Counter
 from collections.abc import Callable, Iterable, Sequence
@@ -42,6 +43,12 @@ log = logging.getLogger(__name__)
 AGENT = "librarian"  # api.schemas.AgentName
 KB_DIR = Path(__file__).resolve().parent.parent / "kb"
 MATCH_KEYS = ("asn", "ip_prefix", "device_fp")  # "overlapping infrastructure"; ua_family alone is too common
+
+
+def fingerprints_this_run() -> bool:
+    """SI_FINGERPRINTS_THIS_RUN=1 (bench.run_e2e): a run sees only fingerprints it drafted itself, since
+    Meko keeps earlier runs' promoted ones listed (agents.pipeline.this_run_pattern_ids)."""
+    return os.getenv("SI_FINGERPRINTS_THIS_RUN", "0") == "1"
 
 
 def can_promote(draft: FingerprintDraft, cfg: AgentsConfig) -> bool:
@@ -341,6 +348,10 @@ async def on_confirmed_case(
         # Meko keeps a memory's metadata as first written (memory_update replaces the text only), so the
         # current draft + variants come from the patterns row; the memory metadata is the fallback.
         prev = repo.get_pattern(str(mem.metadata.get("pattern_id", "")))
+        if fingerprints_this_run() and (prev is None or prev.features.get("run_id") != run_id):
+            # Another run's fingerprint: merging would keep its run_id, so this run, which only sees its
+            # own fingerprints, would never see what it learned. Draft a new one instead.
+            continue
         src = prev.features if prev is not None and "draft" in prev.features else mem.metadata
         old = FingerprintDraft.model_validate(src["draft"])
         variants: dict[str, list[Any]] = {k: list(v) for k, v in src.get("variants", {}).items()}
