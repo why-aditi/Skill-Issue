@@ -9,7 +9,7 @@ The claim used to be "catch returning attackers earlier". On our data every orig
 | | Baseline | Meko |
 |---|---|---|
 | Agents, rules, weights, prompts, model | identical | identical |
-| Context for the Case Analyst | All of the account's events, every prior signal and the full playbook text, stuffed into the prompt (no cap; truncated oldest-first and flagged only if it exceeds the model's window) | The last 48 h of events, the account's signals in the 24 h risk window, the fingerprints in `si-patterns` that match the latest login's infrastructure, and the top playbook passages from one `context_search`; capped at 6,000 input tokens |
+| Context for the Case Analyst | All of the account's events, every prior signal and the full playbook text, stuffed into the prompt and cut to 6,000 input tokens, the same cap as Meko (see "Baseline prompt cap" below). Cut first: events older than Meko's 48 h window, oldest first; then playbook sections, keeping the step-up policy and the false-positive guide longest; then signals; then the recent events. A cut prompt is flagged in it and on the decision | The last 48 h of events, the account's signals in the 24 h risk window, the fingerprints in `si-patterns` that match the latest login's infrastructure, and the top playbook passages from one `context_search`; capped at 6,000 input tokens |
 | Cross-agent learning | none: each agent sees only its own history | promoted fingerprints shared through `si-patterns` |
 | Pattern boost | off | on |
 | Meko | — | local `meko` on one machine (same engine as Cloud, no quota) |
@@ -21,8 +21,13 @@ The claim used to be "catch returning attackers earlier". On our data every orig
 The only thing that changes is how context reaches the Case Analyst, and whether what one agent learns reaches the others. The data, the rules and the model are identical in both conditions.
 
 - **Same model everywhere.** Every LLM call in both conditions goes to Groq `openai/gpt-oss-120b` at temperature 0. A run that falls back to another provider is marked invalid and rerun.
+- **Same prompt budget.** Both conditions get at most 6,000 input tokens per decision (see below).
 - **Real token counts.** The LLM disk cache is cleared between conditions. Cache hits are logged with their original token counts, so the totals stay honest.
 - **No human in the loop.** In benchmark mode the Librarian auto-approves drafts from ground-truth cases after 2 hours of simulated time.
+
+### Baseline prompt cap
+
+Uncapped, the baseline prompt was the account's whole history plus all of `kb/` (close to 6,000 tokens of playbook text on its own, by our estimate). On Groq's free tier about a quarter of baseline requests were over the model's per-request token limit ("Request too large"). Those cases fell back to STEP_UP, which made every baseline run invalid under `bench/run.py` and stopped its loop, and the forced STEP_UPs inflated the baseline's benign count, which flattered Meko on the benign check. So the baseline now gets Meko's budget: 6,000 input tokens, which every Meko-mode call of the gate runs fitted under. The account profile (usual countries, networks, devices) is always in the prompt, so cutting older raw events loses less than it seems. The cap is recorded in `runs.config.baseline_prompt_tokens`. With a paid Groq tier the cap can be lifted (`SI_BASELINE_PROMPT_TOKENS=128000`); results from capped and uncapped baselines are not comparable.
 
 ## Runs
 
@@ -104,5 +109,6 @@ The command that runs the full 10 + 10 seeds (`bench/run.py --mode meko|baseline
   - **SIM swap (ss_01r) cannot be stopped by memory under rule 2.** Its takeover point is the third support call, before the attacker's first login. Support events carry no ASN, IP prefix, UA family or device, which are the only fields a fingerprint matches on, so no fingerprint can match before the takeover. The system still steps up at the phone-number change, before the takeover, which is the policy's earliest safe point for a SIM swap. Stopping it by memory would need a fingerprint of the support call itself (caller mismatch, urgency phrases, phone change). So 4 of 5 is the most this rule can reach on the synthetic data.
 - **Victims, not cases.** The aggregator opens one case per account per 24 h, so a low-and-slow attack that spans two days gave one victim 2 cases, which used to be enough to promote (ls_02 on the synthetic data). Promotion now counts distinct accounts. Drafts written before this change, which don't record their accounts, fall back to the case count until a new case is merged into them.
 - **Promoted fingerprints outlive runs.** Meko cannot delete a promoted memory over MCP, and a delete in the web UI leaves it in the `memory_get_all` listing, so fingerprints promoted in one run are still listed in the next. In run e2e_e7291910 they blocked four originals on day 1, so no return could count (rule 1). `bench.run_e2e` therefore sets `SI_FINGERPRINTS_THIS_RUN=1`: the pattern check and the Case Analyst use only promoted fingerprints that the run itself drafted (`patterns.features.run_id`). For the same reason, the Librarian doesn't merge a gate run's confirmed case into an earlier run's fingerprint: the merged fingerprint would keep the earlier run's id and stay hidden from the run that learned it, so it drafts a new one. Other runs, such as the demo, keep memory across runs.
+- **Capped baseline.** The baseline sees the same 6,000-token budget as Meko, not the whole history (see "Baseline prompt cap"). A stronger baseline with the full history needs a paid Groq tier.
 - **One model family.** All decisions come from gpt-oss-120b, so results may not transfer to other models.
 - **Thin baselines.** Sampled users average about 6 history logins, so behavioural features such as usual login hours are noisy for benign users.

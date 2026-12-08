@@ -127,7 +127,7 @@ We run the same 6 agents on the same events **with and without Meko**, 10 seeds 
 | | Baseline | Meko |
 |---|---|---|
 | Agents, rules, model, prompts | identical | identical |
-| Context for the Case Analyst | full raw history and full playbook text in the prompt | `context_search` results only (6,000-token cap) |
+| Context for the Case Analyst | raw history and the playbook text in the prompt, cut to the same 6,000-token cap (older history first) | `context_search` results only (6,000-token cap) |
 | Cross-agent learning | none | promoted fingerprints via `si-patterns` |
 | Pattern boost | off | on |
 

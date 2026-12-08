@@ -225,7 +225,8 @@ def test_sync_resume_hook_and_chaos_switch() -> None:
     assert resume_case("nope") is None
 
 
-async def test_baseline_mode_makes_no_context_search() -> None:
+async def test_baseline_mode_makes_no_context_search(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("SI_BASELINE_PROMPT_TOKENS", "128000")  # uncapped, as with a paid Groq tier
     meko, logger = await seeded()
     llm = FakeLLM([BLOCK])
     s = ScoredEvent(
@@ -259,15 +260,47 @@ async def test_baseline_mode_makes_no_context_search() -> None:
 
 
 async def test_baseline_truncates_oldest_first_and_flags(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("SI_BASELINE_PROMPT_TOKENS", "128000")
     full = FakeLLM([BLOCK])
     await run(full, None, mode="baseline")
     size = est_tokens(full.calls[0]["messages"])
-    monkeypatch.setattr(case_analyst, "BASELINE_WINDOW_TOKENS", size - 10)  # one event too many
+    monkeypatch.setenv("SI_BASELINE_PROMPT_TOKENS", str(size - 10))  # one event too many
     llm = FakeLLM([BLOCK])
     rec = await run(llm, None, mode="baseline")
     prompt = llm.calls[0]["messages"][1]["content"]
     assert "truncated" in prompt and "[ev_1]" not in prompt and "[ev_3]" in prompt  # oldest dropped
     assert rec.meko_conversation_id is None
+
+
+async def test_baseline_default_cap_fits_meko_budget_and_keeps_the_policy(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Default cap (Meko's 6,000, Groq free tier): history older than the 48 h window goes first, then
+    the lowest-ranked playbook sections; the step-up policy and false-positive guide stay."""
+    monkeypatch.delenv("SI_BASELINE_PROMPT_TOKENS", raising=False)
+    llm = FakeLLM([BLOCK])
+    await run(llm, None, mode="baseline")
+    msgs = llm.calls[0]["messages"]
+    prompt = msgs[1]["content"]
+    assert est_tokens(msgs) <= 6_000 and "truncated" in prompt
+    assert "[ev_1]" not in prompt and "[ev_2]" in prompt and "[ev_3]" in prompt  # ev_1 is 100 h old
+    assert "Escalation within one account" in prompt  # step-up-policy.md
+    assert "[false-positive-guide.md#2]" in prompt
+    assert "[fraud-ring-guide.md#10]" not in prompt  # cut first
+
+
+def test_baseline_playbook_cut_order() -> None:
+    from agents.prompts import Evidence, build_messages
+
+    pb = [Evidence(id=i, kind="playbook", text="x" * 350) for i in
+          ("ato-typology.md#0", "fraud-ring-guide.md#0", "fraud-ring-guide.md#1", "step-up-policy.md#1")]
+    kw: dict[str, Any] = dict(case_id="c", user_id="u", profile=None, trigger=None, events=[], signals=[],
+                              patterns=[], mode="baseline")
+    size = est_tokens(build_messages(playbooks=pb, budget=10**6, **kw)[0])
+    msgs, cut = build_messages(playbooks=pb, budget=size - 150, **kw)  # two sections too many
+    text = msgs[1]["content"]
+    assert cut and "[fraud-ring-guide.md#0]" not in text and "[fraud-ring-guide.md#1]" not in text
+    assert "[ato-typology.md#0]" in text and "[step-up-policy.md#1]" in text
 
 
 def _ev(id_: str, kind: str, text: str, **kw: Any) -> Any:
