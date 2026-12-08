@@ -31,9 +31,10 @@ Uncapped, the baseline prompt was the account's whole history plus all of `kb/` 
 
 ## Runs
 
-- **10 seeds per condition, the same seed list for both.** A seed varies event jitter and benign noise, never the campaigns.
+- **5 seeds per condition, the same seed list for both** (seeds 1–5), plus seeds 6 and up if days are left before Dec 18. A seed varies event jitter and benign noise, never the campaigns.
 - **Full 5-day replay per run** of about 1,950 events: 300 users and 15 planted campaigns, 5 of them returning attackers (see [README § Data](../README.md#data)).
-- **Spread over 2–3 days** to stay inside Groq's free daily limit. The estimate is about 60 cases per run × 20 runs, so about 1,200 LLM calls.
+- **One pair per day on the free tier**, baseline first. Groq's free tier allows about 200K gpt-oss-120b tokens per key per day, 400K on our two keys. A capped baseline run uses up to about 6K tokens on each of about 90 decisions, and a Meko run about 150K, so a pair is about a day's allowance. If less than about 150K is left after the baseline, that day's Meko seed runs first thing the next morning. Nothing else runs on Groq on benchmark days (no demos, no gate reruns). A run that hits the limit stops at that call and is rerun the next day (`RunAborted`).
+- **Meko searches:** about 40 Field-key `context_search` calls per Meko seed, so about 200–250 for 5 seeds with reruns. Baseline seeds make none.
 
 ## Metrics, as implemented in `bench/score.py`
 
@@ -53,7 +54,7 @@ Escalation means a decision of STEP_UP or BLOCK.
 | Meko searches by match band | From `meko_calls`: high ≥ 0.75, medium 0.50–0.75, low < 0.50, none |
 | Per-day lead time | Lead time grouped by the takeover day; this should rise on Days 3–5 for Meko only |
 
-Results are reported as mean ± std across the 10 seeds.
+Results are reported as mean ± std across the seeds where both conditions have a valid run (paired by seed).
 
 `bench/export.py` writes:
 - `bench/results/summary.csv`, one row per metric with baseline and Meko mean, std and n. The Results screen reads this file.
@@ -65,13 +66,13 @@ Results are reported as mean ± std across the 10 seeds.
 |---|---|---|
 | Phase 2 go/no-go (`--gate`) | Dec 3 | ≥ 10 of 15 caught; ≥ 3 of 5 returning attackers stopped by memory; ≤ 3 benign accounts **blocked**; < 150 LLM calls in the Meko run (cache hits don't count). Benign accounts stepped up or blocked are reported next to the baseline run's, not gated (see below) |
 | Spec §13 end-to-end (nightly) | every night | ≥ 12 of 15 caught; ≤ 2 benign accounts **blocked**; all 5 returning attackers stopped by memory; benign step-ups reported, not gated |
-| Benign friction (`bench/run.py`, `benign_check.json`) | after the 10 + 10 seeds | Mean benign accounts stepped up or blocked with Meko ≤ the baseline's mean, over the seeds with a valid run of both conditions (paired by seed) |
+| Benign friction (`bench/run.py`, `benign_check.json`) | after the 5 + 5 seeds (more if run) | Mean benign accounts stepped up or blocked with Meko ≤ the baseline's mean, over the seeds with a valid run of both conditions (paired by seed) |
 
 Both checks need a baseline run to compare with: `--with-baseline` replays one first (Groq only, no Meko searches), or `--baseline-run-id` uses a stored one. Without one, the check fails.
 
 Why step-ups no longer count against the gate: almost all of them are one case, a login from a new ASN and a new device (signal 0.40, risk 0.64), where the analyst asks for MFA. That is defensible banking behaviour, and it is the same signal that catches our attacks at their first event. Requiring a second independent signal before opening a case removes them, but the dry run (`bench/dry_gate.py`) showed it loses the SIM-swap and stuffing catches. So blocks are limited in absolute terms, and step-ups are limited relative to the baseline: memory must not add friction for normal users. In run e2e_36251df1, 50 of 247 benign accounts (about 20%) were stepped up and none was blocked.
 
-Why the step-up comparison is over seeds, not one run: the Case Analyst re-decides borderline benign cases differently on every run. Each run's case ids are new, so no prompt is served from the cache, and gpt-oss on Groq at temperature 0 still varies on cases near the 0.6 confidence line. Runs e2e_b7053068 and e2e_97e8a597 had the same cases, trigger events and risk at open for every benign account, yet 21 and 28 benign accounts were stepped up. The 14 accounts that changed had signals-only prompts, with no playbook passage or fingerprint, and confidence between 0.40 and 0.85. A single run against a single baseline run would pass or fail on that noise, so the binding check compares means over 10 paired seeds, each with its own baseline run.
+Why the step-up comparison is over seeds, not one run: the Case Analyst re-decides borderline benign cases differently on every run. Each run's case ids are new, so no prompt is served from the cache, and gpt-oss on Groq at temperature 0 still varies on cases near the 0.6 confidence line. Runs e2e_b7053068 and e2e_97e8a597 had the same cases, trigger events and risk at open for every benign account, yet 21 and 28 benign accounts were stepped up. The 14 accounts that changed had signals-only prompts, with no playbook passage or fingerprint, and confidence between 0.40 and 0.85. A single run against a single baseline run would pass or fail on that noise, so the binding check compares means over the paired seeds (5, or more if days allow), each with its own baseline run.
 
 Scoring rules for these checks:
 - **The 15 campaigns** are the 13 attack campaigns plus the 2 benign-travel decoys. A decoy counts as caught when none of its users is escalated.
@@ -94,11 +95,11 @@ uv run python -m bench.score --run-id <run_id>    # metrics for a run
 uv run python -m bench.export                     # aggregate -> bench/results/*.csv
 ```
 
-The full 10 + 10 seeds, resumable (a seed with a valid record is skipped; `--max-runs N` fits Groq's daily limit):
+The 5 + 5 seeds, one pair per day, resumable (a seed with a valid record is skipped, so the same command picks up the next seed):
 
 ```sh
-uv run python -m bench.run --mode baseline --seeds 1..10 --max-runs 4
-uv run python -m bench.run --mode meko --seeds 1..10 --playbook-search field --playbook-datapack si-playbooks
+uv run python -m bench.run --mode baseline --seeds 1..5 --max-runs 1
+uv run python -m bench.run --mode meko --seeds 1..5 --max-runs 1 --playbook-search field --playbook-datapack si-playbooks
 ```
 
 `bench.run` sets the same environment as `bench.run_e2e`: no night-shift playbook uploads (`SI_PLAYBOOK_WRITES=0`), only fingerprints learned in the run (`SI_FINGERPRINTS_THIS_RUN=1`) and no per-step conversation turns. A value already set in the environment wins, and each run record keeps the values it ran with under `env`. A run stops at its first LLM call that can't be answered (Groq's daily token limit is the usual cause): it is invalid from that call on, so the rest of the replay would only spend Meko searches and Groq tokens. Its record has `aborted` set and no scores, and the next invocation reruns that seed.

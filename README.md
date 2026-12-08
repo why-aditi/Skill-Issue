@@ -10,7 +10,7 @@ Built for **ContextCon** (Meko by YugabyteDB × HackerEarth). It targets theme 0
 ![Python 3.12](https://img.shields.io/badge/python-3.12-blue)
 ![Next.js 15](https://img.shields.io/badge/next.js-15-black)
 
-> **Status (Dec 8, 2026): Phase 2 gate passed, 4 of 5 returning attackers stopped by memory.** The agents, the Meko client and the LLM router run end to end on Meko Cloud, and the Phase 2 go/no-go gate passes (see [Benchmark](#benchmark)). The 10-seed benchmark, the demo link and the video come next. No number in this README is a placeholder dressed up as a result.
+> **Status (Dec 8, 2026): Phase 2 gate passed, 4 of 5 returning attackers stopped by memory.** The agents, the Meko client and the LLM router run end to end on Meko Cloud, and the Phase 2 go/no-go gate passes (see [Benchmark](#benchmark)). The 5 + 5 seed benchmark (one pair per day on Groq's free tier), the demo link and the video come next. No number in this README is a placeholder dressed up as a result.
 
 ---
 
@@ -122,7 +122,7 @@ The RBA dataset is **synthesized**, not raw logs: its authors generated it to ma
 
 ## Benchmark
 
-We run the same 6 agents on the same events **with and without Meko**, 10 seeds each.
+We run the same 6 agents on the same events **with and without Meko**, 5 seeds each (seeds 6 and up if days are left over).
 
 | | Baseline | Meko |
 |---|---|---|
@@ -151,13 +151,13 @@ Full protocol: [docs/methodology.md](docs/methodology.md). Internals: [docs/arch
 | Returning attackers stopped by memory | ≥ 3 of 5 | 4 of 5, each blocked on a fingerprint learned in the same run |
 | Benign accounts blocked | ≤ 3 | 0 |
 | LLM calls that reached the provider | < 150 | 108 (92 decisions) |
-| Benign accounts stepped up or blocked | reported; gated on the 10-seed mean | 28 of 247, baseline 29 |
+| Benign accounts stepped up or blocked | reported; gated on the mean over paired seeds | 28 of 247, baseline 29 |
 
 The one returning attacker not stopped is the SIM swap (ss_01r). It takes over through a support call before any login, so no infrastructure fingerprint can match in time: 4 of 5 is the ceiling on this data ([methodology](docs/methodology.md#known-limits)). It is still stepped up before the takeover.
 
-Benign step-ups are compared over seeds, not per run. The Case Analyst decides borderline benign cases differently from run to run: runs `e2e_b7053068` and `e2e_97e8a597` opened the same benign cases and stepped up 21 and 28 accounts. So the binding check is the mean over 10 seeds with Meko against the mean over the same 10 seeds without it (`bench/run.py`, `benign_check.json`).
+Benign step-ups are compared over seeds, not per run. The Case Analyst decides borderline benign cases differently from run to run: runs `e2e_b7053068` and `e2e_97e8a597` opened the same benign cases and stepped up 21 and 28 accounts. So the binding check is the mean over the seeds with Meko against the mean over the same seeds without it (5, or more if days allow) (`bench/run.py`, `benign_check.json`).
 
-**Benchmark results:** _pending Phase 5 (Dec 18–24)._ They will be reported as mean ± std across the 10 seeds, from `bench/results/summary.csv`, which the Results screen also reads.
+**Benchmark results:** _pending Phase 5 (Dec 18–24)._ They will be reported as mean ± std across the seeds where both runs completed (5, or more if days allow), from `bench/results/summary.csv`, which the Results screen also reads.
 
 Reproduce:
 
@@ -243,7 +243,7 @@ docs/     architecture.md, methodology.md, build spec and phases
 - **Small scale.** There are only 5 returning attackers, so the headline number has wide error bars.
 - **Run-to-run noise.** Borderline benign decisions change between runs of the same seed (21 and 28 step-ups in two runs), so friction is judged on means over seeds.
 - **SIM swaps can't be stopped by memory.** A SIM-swap takeover happens on a support call, which has no infrastructure for a fingerprint to match. The system steps it up at the phone change instead.
-- **Free tiers.** Groq's free tier rejects the baseline's largest prompts (23 of 91 baseline decisions fell back to STEP_UP in the gate run), and Meko Cloud's free tier caps conversation writes, searches and saved test prompts.
+- **Free tiers.** Groq's free tier allows about 200K tokens per key per day, so the benchmark runs one seed pair per day and 5 seeds per condition rather than 10. It also rejected the uncapped baseline's largest prompts (23 of 91 baseline decisions fell back to STEP_UP in the gate run), so the baseline is now capped at the same 6,000 tokens as Meko. Meko Cloud's free tier caps conversation writes, searches and saved test prompts.
 - **One model family.** Every decision uses gpt-oss-120b on Groq's free tier.
 - **Thin baselines.** Sampled users average about 6 logins of history, so behavioural baselines, such as usual login hours, are thin.
 
