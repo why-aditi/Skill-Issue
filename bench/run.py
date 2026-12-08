@@ -26,6 +26,11 @@ Aggregates (valid runs only), same shapes as bench/export.py:
   summary_no_promotion.csv                      (baseline vs the ablation; its meko_* columns are
                                                  the meko_no_promotion condition)
 Extra metric on top of bench/score.py: decision_agreement (see `decision_agreement`).
+
+Benign check (`benign_check`, benign_check.json): on the seeds both conditions completed, the mean of
+benign accounts stepped up or blocked with Meko must be no more than the baseline's mean. Single runs
+swing by about +-7 from the model alone (the analyst re-decides borderline cases on every run; runs 5
+and 7 gave 21 and 28 on one seed), so one run against one baseline run would fail on chance.
 """
 
 from __future__ import annotations
@@ -40,6 +45,7 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
+from statistics import mean, stdev
 from typing import Any
 
 from bench.export import MODES, RESULTS, RunMetric, aggregate
@@ -332,6 +338,41 @@ def valid_rows(results_dir: Path) -> dict[str, list[RunMetric]]:
     return out
 
 
+def benign_check(results_dir: Path = RESULTS, condition: str = "meko") -> dict[str, Any]:
+    """Mean benign accounts stepped up or blocked, `condition` vs baseline, over the seeds with a valid
+    run of both (paired, so a seed's data is compared with itself). Passes when the condition's mean is
+    no more than the baseline's; fails with no paired seed."""
+    runs: dict[str, dict[int, int]] = {condition: {}, "baseline": {}}
+    for path in sorted((results_dir / "runs").glob("*_seed*.json")):
+        rec = load_record(path)
+        if rec and rec.get("valid") and rec.get("condition") in runs and "benign_escalated" in rec:
+            runs[rec["condition"]][int(rec["seed"])] = int(rec["benign_escalated"])
+    seeds = sorted(runs[condition].keys() & runs["baseline"].keys())
+    ours = [runs[condition][s] for s in seeds]
+    base = [runs["baseline"][s] for s in seeds]
+    diffs = [a - b for a, b in zip(ours, base, strict=True)]
+    return {
+        "condition": condition,
+        "seeds": seeds,
+        "unpaired": sorted(runs[condition].keys() ^ runs["baseline"].keys()),
+        "per_seed": {s: {condition: a, "baseline": b} for s, a, b in zip(seeds, ours, base, strict=True)},
+        "mean": mean(ours) if ours else None,
+        "baseline_mean": mean(base) if base else None,
+        "diff_mean": mean(diffs) if diffs else None,
+        "diff_std": stdev(diffs) if len(diffs) > 1 else None,
+        "passed": bool(seeds) and mean(ours) <= mean(base),
+    }
+
+
+def benign_line(chk: dict[str, Any]) -> str:
+    if not chk["seeds"]:
+        return f"benign check ({chk['condition']}): FAIL, no seed has valid runs of both conditions"
+    sd = f" (sd {chk['diff_std']:.1f})" if chk["diff_std"] is not None else ""
+    return (f"benign check ({chk['condition']}): mean stepped up/blocked {chk['mean']:.1f} vs baseline "
+            f"{chk['baseline_mean']:.1f} over {len(chk['seeds'])} paired seeds, difference "
+            f"{chk['diff_mean']:+.1f}{sd}: {'PASS' if chk['passed'] else 'FAIL'}")
+
+
 def write_aggregates(results_dir: Path = RESULTS) -> dict[str, int]:
     """summary.csv / lead_time_by_day.csv / runs.csv from valid runs (bench/export.py shapes), plus
     summary_no_promotion.csv when ablation runs exist. Returns valid run counts per condition."""
@@ -348,6 +389,7 @@ def write_aggregates(results_dir: Path = RESULTS) -> dict[str, int]:
         relabeled = [(r, "meko", s, n, d, v) for r, _, s, n, d, v in rows[ABLATION]]
         abl_summary, _ = aggregate(rows["baseline"] + relabeled)
         _write(results_dir / "summary_no_promotion.csv", abl_summary, fields)
+    (results_dir / "benign_check.json").write_text(json.dumps(benign_check(results_dir), indent=1))
     return {c: len({r[0] for r in v}) for c, v in rows.items()}
 
 
@@ -380,6 +422,7 @@ def main(argv: list[str] | None = None) -> None:
             router.close()
     counts = write_aggregates(args.results_dir)
     print(f"valid runs: {counts}; wrote {args.results_dir}/summary.csv")
+    print(benign_line(benign_check(args.results_dir)))
     missing = [s for s in parse_seeds(args.seeds) if not is_done(args.results_dir, condition, s)]
     if missing:
         print(f"{condition}: seeds still to run: {missing}")

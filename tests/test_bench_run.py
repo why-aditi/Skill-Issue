@@ -220,6 +220,32 @@ async def test_write_aggregates_matches_export_shape(faked: dict[str, Any], tmp_
         assert {r["seed"] for r in csv.DictReader(f)} == {"1", "2", "3", "4"}
 
 
+def test_benign_check_compares_means_over_paired_seeds(tmp_path: Path) -> None:
+    def put(condition: str, seed: int, escalated: int, valid: bool = True) -> None:
+        path = br.run_path(tmp_path, condition, seed)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps({"condition": condition, "seed": seed, "valid": valid,
+                                    "benign_escalated": escalated, "metrics": []}))
+
+    assert br.benign_check(tmp_path)["passed"] is False  # nothing paired yet
+    # One seed above the baseline (as run 7 vs run 5 could be) but the mean is below: passes.
+    for seed, meko, base in [(1, 28, 21), (2, 18, 29), (3, 22, 25)]:
+        put("meko", seed, meko)
+        put("baseline", seed, base)
+    put("meko", 4, 99)  # no baseline for seed 4: left out
+    put("baseline", 5, 0, valid=False)  # invalid: left out
+    chk = br.benign_check(tmp_path)
+    assert chk["seeds"] == [1, 2, 3] and chk["unpaired"] == [4]
+    assert chk["mean"] == pytest.approx(68 / 3) and chk["baseline_mean"] == 25
+    assert chk["diff_mean"] == pytest.approx(-7 / 3)
+    assert chk["passed"] and "PASS" in br.benign_line(chk)
+    put("meko", 2, 40)
+    chk = br.benign_check(tmp_path)
+    assert not chk["passed"] and "FAIL" in br.benign_line(chk)
+    br.write_aggregates(tmp_path)
+    assert json.loads((tmp_path / "benign_check.json").read_text())["passed"] is False
+
+
 def test_main_aggregate_only(tmp_path: Path) -> None:
     with pytest.raises(SystemExit) as e:
         br.main(["--aggregate-only", "--results-dir", str(tmp_path), "--seeds", "1"])
