@@ -10,7 +10,7 @@ Built for **ContextCon** (Meko by YugabyteDB × HackerEarth). It targets theme 0
 ![Python 3.12](https://img.shields.io/badge/python-3.12-blue)
 ![Next.js 15](https://img.shields.io/badge/next.js-15-black)
 
-> **Status (Dec 7, 2026): Phase 2 gate passed.** The agents, the Meko client and the LLM router run end to end on Meko Cloud, and the Phase 2 go/no-go gate passes (see [Benchmark](#benchmark)). The 10-seed benchmark, the demo link and the video come next. No number in this README is a placeholder dressed up as a result.
+> **Status (Dec 8, 2026): Phase 2 gate passed, 4 of 5 returning attackers stopped by memory.** The agents, the Meko client and the LLM router run end to end on Meko Cloud, and the Phase 2 go/no-go gate passes (see [Benchmark](#benchmark)). The 10-seed benchmark, the demo link and the video come next. No number in this README is a placeholder dressed up as a result.
 
 ---
 
@@ -143,17 +143,19 @@ Every call uses the same model, Groq `openai/gpt-oss-120b` at temperature 0. A r
 
 Full protocol: [docs/methodology.md](docs/methodology.md). Internals: [docs/architecture.md](docs/architecture.md).
 
-**Phase 2 go/no-go gate (Dec 7, 2026, one seed, Meko Cloud).** Run `e2e_b7053068` against baseline run `e2e_5f0ac9c0`:
+**Phase 2 go/no-go gate (Dec 8, 2026, one seed, Meko Cloud).** Run `e2e_97e8a597` against baseline run `e2e_5f0ac9c0`:
 
 | Check | Threshold | Result |
 |---|---|---|
-| Campaigns caught before takeover | ≥ 10 of 15 | 13 of 15: every attack; the 2 misses are decoys that were stepped up |
-| Returning attackers stopped by memory | ≥ 3 of 5 | 3 of 5 |
+| Campaigns caught before takeover | ≥ 10 of 15 | 14 of 15: every attack; the one miss is a decoy that was stepped up |
+| Returning attackers stopped by memory | ≥ 3 of 5 | 4 of 5, each blocked on a fingerprint learned in the same run |
 | Benign accounts blocked | ≤ 3 | 0 |
-| Benign accounts stepped up or blocked | ≤ baseline | 21 of 247, baseline 29 |
-| LLM calls that reached the provider | < 150 | 124 (91 decisions) |
+| LLM calls that reached the provider | < 150 | 108 (92 decisions) |
+| Benign accounts stepped up or blocked | reported; gated on the 10-seed mean | 28 of 247, baseline 29 |
 
-The two returning attackers not stopped were low-and-slow (ls_01r) and SIM-swap (ss_01r). The pipeline now opens a second case on a High-band fingerprint match after a STEP_UP, which should catch ls_01r; this is not yet confirmed by a run. ss_01r takes over through a support call before any login, so no infrastructure fingerprint can match in time: 4 of 5 is the ceiling on this data ([methodology](docs/methodology.md#known-limits)).
+The one returning attacker not stopped is the SIM swap (ss_01r). It takes over through a support call before any login, so no infrastructure fingerprint can match in time: 4 of 5 is the ceiling on this data ([methodology](docs/methodology.md#known-limits)). It is still stepped up before the takeover.
+
+Benign step-ups are compared over seeds, not per run. The Case Analyst decides borderline benign cases differently from run to run: runs `e2e_b7053068` and `e2e_97e8a597` opened the same benign cases and stepped up 21 and 28 accounts. So the binding check is the mean over 10 seeds with Meko against the mean over the same 10 seeds without it (`bench/run.py`, `benign_check.json`).
 
 **Benchmark results:** _pending Phase 5 (Dec 18–24)._ They will be reported as mean ± std across the 10 seeds, from `bench/results/summary.csv`, which the Results screen also reads.
 
@@ -239,6 +241,7 @@ docs/     architecture.md, methodology.md, build spec and phases
 
 - **Synthetic data.** The data is synthesized logins plus synthetic device, transaction and support layers, with 15 planted campaigns. That is good for a controlled comparison, but it is not proof of production performance.
 - **Small scale.** There are only 5 returning attackers, so the headline number has wide error bars.
+- **Run-to-run noise.** Borderline benign decisions change between runs of the same seed (21 and 28 step-ups in two runs), so friction is judged on means over seeds.
 - **SIM swaps can't be stopped by memory.** A SIM-swap takeover happens on a support call, which has no infrastructure for a fingerprint to match. The system steps it up at the phone change instead.
 - **Free tiers.** Groq's free tier rejects the baseline's largest prompts (23 of 91 baseline decisions fell back to STEP_UP in the gate run), and Meko Cloud's free tier caps conversation writes, searches and saved test prompts.
 - **One model family.** Every decision uses gpt-oss-120b on Groq's free tier.
