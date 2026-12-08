@@ -435,14 +435,13 @@ def report(r: E2EResult, fails: list[str], title: str) -> str:
     return "\n".join(lines)
 
 
-def main() -> None:
-    ap = argparse.ArgumentParser(description="Full 5-day replay through api.hooks.pipeline, scored.")
-    ap.add_argument("--gate", action="store_true", help="check the Phase 2 go/no-go gate instead of §13")
-    ap.add_argument("--mode", default="meko", choices=["meko", "baseline"])
-    ap.add_argument("--run-id", help="score this stored run instead of replaying")
-    ap.add_argument("--baseline-run-id", help="stored baseline run to compare with")
-    ap.add_argument("--with-baseline", action="store_true",
-                    help="replay a baseline run first (Groq only, no Meko), then compare with it")
+
+GATE_ENV = ("SI_PLAYBOOK_WRITES", "SI_FINGERPRINTS_THIS_RUN", "SI_TRACE_TURNS", "SI_PLAYBOOK_SEARCH",
+            "SI_PLAYBOOK_DATAPACK", "SI_BASELINE_PROMPT_TOKENS")
+
+
+def add_gate_env_args(ap: argparse.ArgumentParser) -> None:
+    """Flags shared by bench.run_e2e and bench.run (see `set_gate_env`)."""
     ap.add_argument("--trace-turns", action="store_true",
                     help="write the Case Analyst's per-step Meko conversation turns (4 writes per case; off "
                          "by default because Meko caps conversation writes per account)")
@@ -457,7 +456,13 @@ def main() -> None:
     ap.add_argument("--playbook-datapack",
                     help="datapack the Case Analyst's playbook search reads (default: SI_PLAYBOOK_DATAPACK, "
                          "else <prefix>-playbooks); for a pack the searching key owns")
-    args = ap.parse_args()
+
+
+def set_gate_env(args: argparse.Namespace) -> None:
+    """Environment for a measured run, read by agents.pipeline.build_pipeline_from_env and the Librarian:
+    no night-shift playbook uploads, no per-step conversation turns, and only fingerprints this run
+    learned (Meko keeps earlier runs' promoted fingerprints; no MCP delete). A flag turns a default
+    back on; a value already in the environment wins over a default."""
     if args.playbook_datapack:
         os.environ["SI_PLAYBOOK_DATAPACK"] = args.playbook_datapack
     if args.playbook_search:
@@ -465,13 +470,30 @@ def main() -> None:
     if args.playbook_writes:
         os.environ["SI_PLAYBOOK_WRITES"] = "1"
     else:
-        os.environ.setdefault("SI_PLAYBOOK_WRITES", "0")  # read by agents.pipeline.build_pipeline_from_env
-    # Meko keeps earlier runs' promoted fingerprints (no MCP delete): score memory learned in this run
-    os.environ.setdefault("SI_FINGERPRINTS_THIS_RUN", "1")  # read by agents.pipeline.this_run_pattern_ids
+        os.environ.setdefault("SI_PLAYBOOK_WRITES", "0")
+    os.environ.setdefault("SI_FINGERPRINTS_THIS_RUN", "1")
     if args.trace_turns:
         os.environ["SI_TRACE_TURNS"] = "1"
     else:
-        os.environ.setdefault("SI_TRACE_TURNS", "0")  # read by agents.pipeline.build_pipeline_from_env
+        os.environ.setdefault("SI_TRACE_TURNS", "0")
+
+
+def gate_env() -> dict[str, str | None]:
+    """The GATE_ENV values in effect, for the run record."""
+    return {k: os.getenv(k) for k in GATE_ENV}
+
+
+def main() -> None:
+    ap = argparse.ArgumentParser(description="Full 5-day replay through api.hooks.pipeline, scored.")
+    ap.add_argument("--gate", action="store_true", help="check the Phase 2 go/no-go gate instead of §13")
+    ap.add_argument("--mode", default="meko", choices=["meko", "baseline"])
+    ap.add_argument("--run-id", help="score this stored run instead of replaying")
+    ap.add_argument("--baseline-run-id", help="stored baseline run to compare with")
+    ap.add_argument("--with-baseline", action="store_true",
+                    help="replay a baseline run first (Groq only, no Meko), then compare with it")
+    add_gate_env_args(ap)
+    args = ap.parse_args()
+    set_gate_env(args)
     try:
         b = None
         if args.baseline_run_id:

@@ -94,7 +94,14 @@ uv run python -m bench.score --run-id <run_id>    # metrics for a run
 uv run python -m bench.export                     # aggregate -> bench/results/*.csv
 ```
 
-The command that runs the full 10 + 10 seeds (`bench/run.py --mode meko|baseline --seeds 1..10`) arrives with the agent pipeline in Phase 5.
+The full 10 + 10 seeds, resumable (a seed with a valid record is skipped; `--max-runs N` fits Groq's daily limit):
+
+```sh
+uv run python -m bench.run --mode baseline --seeds 1..10 --max-runs 4
+uv run python -m bench.run --mode meko --seeds 1..10 --playbook-search field --playbook-datapack si-playbooks
+```
+
+`bench.run` sets the same environment as `bench.run_e2e`: no night-shift playbook uploads (`SI_PLAYBOOK_WRITES=0`), only fingerprints learned in the run (`SI_FINGERPRINTS_THIS_RUN=1`) and no per-step conversation turns. A value already set in the environment wins, and each run record keeps the values it ran with under `env`.
 
 ## Known limits
 
