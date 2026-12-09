@@ -131,7 +131,7 @@ We run the same 6 agents on the same events **with and without Meko**, 5 seeds e
 | Cross-agent learning | none | promoted fingerprints via `si-patterns` |
 | Pattern boost | off | on |
 
-Every call uses the same model, Groq `openai/gpt-oss-120b` at temperature 0. A run that falls back to another provider is invalid and is rerun. Benchmark runs use local Meko.
+Every decision, in both conditions, comes from the same model, Groq `openai/gpt-oss-120b` at temperature 0. The Librarian (Meko condition only) drafts fingerprint text with Groq `qwen/qwen3.8-27b`; its tokens count in Meko's totals. A run where any agent's answer came from another model, or fell back, is invalid and is rerun. Benchmark runs use local Meko.
 
 **Metrics**
 - Caught before takeover.
@@ -244,7 +244,7 @@ docs/     architecture.md, methodology.md, build spec and phases
 - **Run-to-run noise.** Borderline benign decisions change between runs of the same seed (21 and 28 step-ups in two runs), so friction is judged on means over seeds.
 - **SIM swaps can't be stopped by memory.** A SIM-swap takeover happens on a support call, which has no infrastructure for a fingerprint to match. The system steps it up at the phone change instead.
 - **Free tiers.** Groq's free tier allows about 200K tokens per key per day, so the benchmark runs one condition per day and 5 seeds per condition rather than 10. It also rejected the uncapped baseline's largest prompts (23 of 91 baseline decisions fell back to STEP_UP in the gate run), so the baseline is capped at 3,500 tokens in the benchmark: at Meko's 6,000 a baseline seed needs about 590K tokens, more than a day's 400K. Meko's prompts average about 1.7K tokens. Meko Cloud's free tier caps conversation writes, searches and saved test prompts.
-- **One model family.** Every decision uses gpt-oss-120b on Groq's free tier.
+- **One decision model.** Every decision uses gpt-oss-120b on Groq's free tier; only the Librarian's fingerprint drafts use Qwen.
 - **Thin baselines.** Sampled users average about 6 logins of history, so behavioural baselines, such as usual login hours, are thin.
 
 ## Team
