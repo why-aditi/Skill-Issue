@@ -34,9 +34,21 @@ async def test_guard_accepts_groq_70b_and_keeps_decisions() -> None:
         FakeLLM([GROQ.model_copy(update={"parsed": dec}), GROQ.model_copy(update={"cached": True})])
     )
     await g.complete([{"role": "user", "content": "case json"}], purpose="case_analyst", run_id="r1")
-    await g.complete([{"role": "user", "content": "x"}], purpose="librarian")
+    await g.complete([{"role": "user", "content": "x"}], purpose="night_shift")
     assert g.invalid_reasons == [] and (g.live_calls, g.cache_hits) == (1, 1)
     assert [d["decision"] for d in g.decisions] == [dec] and g.decisions[0]["run_id"] == "r1"
+
+
+async def test_guard_holds_the_librarian_to_its_own_tier() -> None:
+    """The Librarian drafts with the large tier (Qwen first), so Qwen is its expected model and the
+    decider's gpt-oss is not."""
+    qwen = GROQ.model_copy(update={"model": br.EXPECT_BY_AGENT["librarian"][1]})
+    g = br.GuardedLLM(FakeLLM([qwen, GROQ, qwen]))
+    await g.complete([], purpose="librarian")
+    assert g.violations == []
+    await g.complete([], purpose="librarian")
+    await g.complete([], purpose="case_analyst")
+    assert len(g.violations) == 2
 
 
 async def test_guard_flags_other_provider_fallback_and_unavailable() -> None:

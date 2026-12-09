@@ -65,6 +65,13 @@ ROOT = Path(__file__).resolve().parent.parent
 DATA_OUT = ROOT / "data" / "out"
 BENCH_CACHE_DIR = DEFAULT_CACHE_DIR / "bench"
 GROQ_70B: tuple[str, str] = TIERS["default"][0]  # the default tier's first choice (Groq)
+# Agents that call another tier on purpose: the Librarian drafts with the large tier (Qwen first, a
+# different family from the gpt-oss decider). Their answers must come from that tier's first choice.
+EXPECT_BY_AGENT: dict[str, tuple[str, str]] = {"librarian": TIERS["large"][0]}
+
+
+def expected_model(agent: str, default: tuple[str, str]) -> tuple[str, str]:
+    return EXPECT_BY_AGENT.get(agent, default)
 ABLATION = "meko_no_promotion"
 CONDITIONS: dict[str, str] = {"meko": "meko", "baseline": "baseline", ABLATION: "meko"}  # -> pipeline mode
 NEVER = 10**9  # promotion thresholds no draft can reach (ablation)
@@ -104,7 +111,8 @@ class RunAborted(Exception):  # noqa: N818 - reads as what happened to the run
 class GuardedLLM:
     """Delegates to an LLMRouter-like `inner`; records what validity and demo mode need.
 
-    `expect` = the only (provider, model) allowed (None: anything). Case Analyst answers (parsed JSON
+    `expect` = the only (provider, model) allowed (None: anything), except for agents in
+    EXPECT_BY_AGENT, which must use their own tier's first choice. Case Analyst answers (parsed JSON
     with `why_plain`) are kept with their prompt for the explanation judge."""
 
     inner: Any
@@ -138,7 +146,8 @@ class GuardedLLM:
             self.cache_hits += 1
         else:
             self.live_calls += 1
-        if r.fell_back or (self.expect is not None and (r.provider, r.model) != self.expect):
+        want = None if self.expect is None else expected_model(purpose, self.expect)
+        if r.fell_back or (want is not None and (r.provider, r.model) != want):
             self.violations.append(f"{purpose}: answered by {r.provider}/{r.model} (fell_back={r.fell_back})")
         if r.parsed and "why_plain" in r.parsed:
             self.decisions.append(
@@ -244,13 +253,16 @@ def finalize_db(
     decs, *_ = _load(run_id)
     agreement = decision_agreement(load_events(), decs)
     with SessionLocal() as s:
-        bad = s.execute(
-            select(LlmCall.provider, LlmCall.model, func.count())
+        rows = s.execute(
+            select(LlmCall.agent, LlmCall.provider, LlmCall.model, func.count())
             .where(LlmCall.run_id == run_id)
-            .where((LlmCall.provider != expect[0]) | (LlmCall.model != expect[1]))
-            .group_by(LlmCall.provider, LlmCall.model)
+            .group_by(LlmCall.agent, LlmCall.provider, LlmCall.model)
         ).all()
-        reasons = reasons + [f"llm_calls: {n} row(s) from {p}/{m}" for p, m, n in bad]
+        reasons = reasons + [
+            f"llm_calls: {n} {a} row(s) from {p}/{m}"
+            for a, p, m, n in rows
+            if (p, m) != expected_model(a, expect)
+        ]
         s.add(Metric(run_id=run_id, name="decision_agreement", value=agreement, day=None))
         run = s.get_one(Run, run_id)
         run.config = {**(run.config or {}), "bench": True, "valid": not reasons, "invalid_reasons": reasons}
