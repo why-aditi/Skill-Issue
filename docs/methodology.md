@@ -31,9 +31,21 @@ Uncapped, the baseline prompt was the account's whole history plus all of `kb/` 
 
 ## Runs
 
-- **5 seeds per condition, the same seed list for both** (seeds 1–5). At one condition per day that fills Dec 9–18, so seeds 6 and up are unlikely before the results window. A seed varies event jitter and benign noise, never the campaigns.
+- **5 seeds per condition, the same seed list for both** (seeds 1–5), done by Dec 16 with Dec 17 spare for a rerun, so seeds 6 and up are unlikely before the results window. A seed varies event jitter and benign noise, never the campaigns.
 - **Full 5-day replay per run** of about 1,950 events: 300 users and 15 planted campaigns, 5 of them returning attackers (see [README § Data](../README.md#data)).
-- **One condition per day on the free tier.** Groq's free tier allows about 200K gpt-oss-120b tokens per key per day, 400K on our two keys; the Librarian's Qwen calls count against Qwen's own daily limit. A baseline seed at the 3,500 cap uses about 345K tokens (about 96 calls) and a Meko seed about 180K, so a pair doesn't fit in one day: each seed takes a Meko day and a baseline day, and 5 pairs take about 10 days (Dec 9–18). Nothing else runs on Groq on benchmark days (no demos, no gate reruns). A run that hits the limit stops at that call and is rerun the next day (`RunAborted`). Groq's per-minute limit (about 8K tokens per key) only slows a run: the router tries the other key, then backs off 8/16/32 s.
+- **Baseline days and Meko days on the free tier.** Groq's free tier allows about 200K gpt-oss-120b tokens per key per day, 400K on our two keys; the Librarian's Qwen calls count against Qwen's own daily limit. A baseline seed at the 3,500 cap uses about 345K gpt-oss tokens (about 96 calls), so it needs a day to itself. A Meko seed uses about 180K gpt-oss tokens (plus about 19K Qwen), so two fit in one day. Each Meko day also uses about 60 Field-key searches. The schedule:
+
+  | Day | Runs |
+  |---|---|
+  | Dec 9 | Meko seed 1 |
+  | Dec 10 | baseline seed 1 |
+  | Dec 11 | Meko seeds 2 and 3 |
+  | Dec 12 | baseline seed 2 |
+  | Dec 13 | baseline seed 3 |
+  | Dec 14 | Meko seeds 4 and 5 |
+  | Dec 15–16 | baseline seeds 4 and 5 |
+  | Dec 17 | spare, for a rerun |
+ Nothing else runs on Groq on benchmark days (no demos, no gate reruns). A run that hits the limit stops at that call and is rerun the next day (`RunAborted`). Groq's per-minute limit (about 8K tokens per key) only slows a run: the router tries the other key, then backs off 8/16/32 s.
 - **Meko searches:** about 40 Field-key `context_search` calls per Meko seed, so about 200–250 for 5 seeds with reruns. Baseline seeds make none.
 
 ## Metrics, as implemented in `bench/score.py`
@@ -95,11 +107,11 @@ uv run python -m bench.score --run-id <run_id>    # metrics for a run
 uv run python -m bench.export                     # aggregate -> bench/results/*.csv
 ```
 
-The 5 + 5 seeds, one condition per day, resumable (a seed with a valid record is skipped, so the same command picks up the next seed):
+The 5 + 5 seeds on the schedule above, resumable (a seed with a valid record is skipped, so the same command picks up the next seed): one baseline seed on a baseline day, two Meko seeds on a Meko day.
 
 ```sh
-uv run python -m bench.run --mode baseline --seeds 1..5 --max-runs 1   # baseline cap 3,500 (default)
-uv run python -m bench.run --mode meko --seeds 1..5 --max-runs 1 --playbook-search field --playbook-datapack si-playbooks
+uv run python -m bench.run --mode baseline --seeds 1..5 --max-runs 1   # baseline day; cap 3,500 (default)
+uv run python -m bench.run --mode meko --seeds 1..5 --max-runs 2 --playbook-search field --playbook-datapack si-playbooks   # Meko day
 ```
 
 `bench.run` sets the same environment as `bench.run_e2e`: no night-shift playbook uploads (`SI_PLAYBOOK_WRITES=0`), only fingerprints learned in the run (`SI_FINGERPRINTS_THIS_RUN=1`) and no per-step conversation turns. A value already set in the environment wins, and each run record keeps the values it ran with under `env`. A run stops at its first LLM call that can't be answered (Groq's daily token limit is the usual cause): it is invalid from that call on, so the rest of the replay would only spend Meko searches and Groq tokens. Its record has `aborted` set and no scores, and the next invocation reruns that seed.
