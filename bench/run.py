@@ -1,7 +1,7 @@
 """Benchmark runner (spec §11, Build Phases Phase 5): N seeds x one condition, scored, resumable.
 
-    uv run python -m bench.run --mode meko --seeds 1..10
-    uv run python -m bench.run --mode baseline --seeds 1..10 --max-runs 4     # spread over days
+    uv run python -m bench.run --mode baseline --seeds 1..5 --max-runs 1      # one pair per day,
+    uv run python -m bench.run --mode meko --seeds 1..5 --max-runs 1          # baseline first
     uv run python -m bench.run --mode meko --ablation no-promotion --seeds 1,2,3
     uv run python -m bench.run --aggregate-only                               # rewrite CSVs only
 
@@ -440,7 +440,7 @@ def main(argv: list[str] | None = None) -> None:
     ap = argparse.ArgumentParser(description="§11 benchmark: N seeds of one condition, resumable.")
     ap.add_argument("--mode", choices=["meko", "baseline"], default="meko")
     ap.add_argument("--ablation", choices=["no-promotion"], help="Meko retrieval without promotion")
-    ap.add_argument("--seeds", default="1..10", help="1..10 or 1,2,3")
+    ap.add_argument("--seeds", default="1..5", help="1..5 or 1,2,3")
     ap.add_argument("--max-runs", type=int, help="run at most N new seeds (daily Groq quota)")
     ap.add_argument("--results-dir", type=Path, default=RESULTS)
     ap.add_argument("--aggregate-only", action="store_true")

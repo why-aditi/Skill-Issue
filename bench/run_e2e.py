@@ -380,7 +380,7 @@ def _memory_failures(r: E2EResult, need_stopped: int, max_blocked: int) -> list[
         fails.append(f"benign blocks {r.benign_blocked} > {max_blocked}")
     # Benign step-ups vs the baseline are reported, not gated, on a single run: the analyst re-decides
     # borderline cases (confidence 0.4-0.85) differently on every run, about +-7 accounts on one seed
-    # (runs e2e_b7053068 and e2e_97e8a597: 21 and 28). The binding check is the mean over 10 paired
+    # (runs e2e_b7053068 and e2e_97e8a597: 21 and 28). The binding check is the mean over paired
     # seeds in bench.run (benign_check).
     return fails
 
