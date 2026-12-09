@@ -7,8 +7,10 @@ Rules implemented here:
 - Cache key = SHA-256 of (model, temperature, full prompt, json_mode), stored in llm/.cache/ (SQLite).
 - Every call (cache hits included, with the original token counts) is logged to llm_calls and, when a
   conversation_id is given, reported to Meko track_token_usage.
-- 429s get a jittered exponential retry, max 3 (8, 16, 32 s: long enough for Groq's per-minute token
-  limit, which a 6K-token baseline prompt hits on its second call), then the next key/provider is tried.
+- A 429 moves to the provider's next key at once (each key has its own per-minute token limit); only
+  when every key got a 429 does it wait, with a jittered exponential backoff (8, 16, 32 s: long enough
+  for Groq's per-minute token limit, which a 6K-token baseline prompt hits on its second call), max 3
+  rounds. Any other error drops that key for this call. Then the next provider is tried.
 - json_mode output is parsed (and validated against `schema` if given) with one repair retry.
 """
 
@@ -220,13 +222,11 @@ class LLMRouter:
             if provider is None:
                 errors.append(f"{prov}: no API key configured")
                 continue
-            for k, api_key in enumerate(provider.keys):
-                start = time.perf_counter()
-                try:
-                    resp = await self._call(prov, k, api_key, model, messages, json_mode, temperature)
-                except Exception as err:  # provider/network failure: rotate key, then provider
-                    errors.append(f"{prov}[key {k + 1}] {model}: {type(err).__name__}: {err}")
-                    continue
+            answered = await self._call_keys(
+                prov, provider.keys, model, messages, json_mode, temperature, errors
+            )
+            if answered is not None:
+                resp, start = answered
                 usage = getattr(resp, "usage", None)
                 result = LLMResult(
                     text=resp.choices[0].message.content or "",
@@ -254,6 +254,41 @@ class LLMRouter:
             f"{ctx[0]}: no provider answered (allow_fallback={self.allow_fallback}): " + "; ".join(errors)
         )
 
+    async def _call_keys(
+        self,
+        prov: str,
+        keys: list[str],
+        model: str,
+        messages: Messages,
+        json_mode: bool,
+        temperature: float,
+        errors: list[str],
+    ) -> tuple[Any, float] | None:
+        """(response, start time) from the first of the provider's keys that answers, or None.
+
+        Each key has its own per-minute token limit, so a 429 moves on to the next key at once; only a
+        round in which every remaining key got a 429 waits (8/16/32 s with jitter, max_retries rounds).
+        A key that fails any other way is dropped for this call. Errors go to `errors`."""
+        live = list(range(len(keys)))
+        for attempt in range(self.max_retries + 1):
+            limited: list[int] = []
+            for k in live:
+                start = time.perf_counter()
+                try:
+                    return await self._call(prov, k, keys[k], model, messages, json_mode, temperature), start
+                except Exception as err:  # provider/network failure: next key, then next provider
+                    if getattr(err, "status_code", None) == 429:
+                        limited.append(k)
+                        if attempt == self.max_retries:
+                            errors.append(f"{prov}[key {k + 1}] {model}: {type(err).__name__}: {err}")
+                    else:
+                        errors.append(f"{prov}[key {k + 1}] {model}: {type(err).__name__}: {err}")
+            live = limited
+            if not live or attempt == self.max_retries:
+                return None
+            await asyncio.sleep(self.retry_base_s * 2**attempt * random.uniform(0.5, 1.5))
+        return None
+
     async def _call(
         self,
         prov: str,
@@ -276,16 +311,8 @@ class LLMRouter:
         }
         if json_mode:
             kwargs["response_format"] = {"type": "json_object"}
-        bucket = self._buckets[(prov, key_index)]
-        for attempt in range(self.max_retries + 1):
-            await bucket.acquire()
-            try:
-                return await litellm.acompletion(**kwargs)
-            except Exception as err:
-                if getattr(err, "status_code", None) != 429 or attempt == self.max_retries:
-                    raise
-                await asyncio.sleep(self.retry_base_s * 2**attempt * random.uniform(0.5, 1.5))
-        raise AssertionError("unreachable")
+        await self._buckets[(prov, key_index)].acquire()
+        return await litellm.acompletion(**kwargs)
 
     async def _record(
         self, result: LLMResult, prompt_hash: str, ctx: tuple[str, str | None, str | None]
