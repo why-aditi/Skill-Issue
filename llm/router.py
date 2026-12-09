@@ -7,7 +7,8 @@ Rules implemented here:
 - Cache key = SHA-256 of (model, temperature, full prompt, json_mode), stored in llm/.cache/ (SQLite).
 - Every call (cache hits included, with the original token counts) is logged to llm_calls and, when a
   conversation_id is given, reported to Meko track_token_usage.
-- 429s get a jittered exponential retry, max 3, then the next key/provider is tried.
+- 429s get a jittered exponential retry, max 3 (8, 16, 32 s: long enough for Groq's per-minute token
+  limit, which a 6K-token baseline prompt hits on its second call), then the next key/provider is tried.
 - json_mode output is parsed (and validated against `schema` if given) with one repair retry.
 """
 
@@ -100,7 +101,7 @@ class LLMRouter:
         logger: CallLogger = no_op_logger,
         token_tracker: TokenTracker | None = None,
         max_retries: int = 3,
-        retry_base_s: float = 1.0,
+        retry_base_s: float = 8.0,
         timeout_s: float = 60.0,
     ) -> None:
         self.providers = {p.name: p for p in providers if p.keys}
