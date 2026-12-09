@@ -142,21 +142,62 @@ async def test_benchmark_mode_raises_instead_of_falling_back(
     assert log.records == []
 
 
-async def test_retries_429_then_succeeds(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    rl = litellm.RateLimitError("slow down", "groq", GROQ)
-    fake = patch(monkeypatch, {(GROQ, "g1"): [rl, rl, "ok"]})
-    router, _ = make_router(tmp_path)
-    assert (await router.complete(MSGS, purpose="x")).text == "ok"
-    assert len(fake.calls) == 3
+def record_sleeps(monkeypatch: pytest.MonkeyPatch) -> list[float]:
+    import asyncio
+
+    slept: list[float] = []
+
+    async def sleep(s: float) -> None:
+        slept.append(s)
+
+    monkeypatch.setattr(asyncio, "sleep", sleep)
+    return slept
 
 
-async def test_429_exhausts_retries_then_rotates_key(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_429_tries_the_other_key_before_waiting(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Each Groq key has its own per-minute token limit: a 429 on key 1 goes to key 2 at once."""
     rl = litellm.RateLimitError("slow down", "groq", GROQ)
-    fake = patch(monkeypatch, {(GROQ, "g1"): [rl, rl, rl, rl], (GROQ, "g2"): ["ok"]})
-    router, _ = make_router(tmp_path)
+    fake = patch(monkeypatch, {(GROQ, "g1"): [rl], (GROQ, "g2"): ["ok"]})
+    slept = record_sleeps(monkeypatch)
+    router, _ = make_router(tmp_path, retry_base_s=8.0)
     r = await router.complete(MSGS, purpose="x")
     assert r.text == "ok" and not r.fell_back
-    assert [c["api_key"] for c in fake.calls] == ["g1"] * 4 + ["g2"]  # 1 try + max 3 retries
+    assert [c["api_key"] for c in fake.calls] == ["g1", "g2"] and slept == []
+
+
+async def test_retries_429_then_succeeds(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Both keys limited: wait (8 s, then 16 s, with +-50% jitter), then go round the keys again."""
+    rl = litellm.RateLimitError("slow down", "groq", GROQ)
+    fake = patch(monkeypatch, {(GROQ, "g1"): [rl, rl, "ok"], (GROQ, "g2"): [rl, rl]})
+    slept = record_sleeps(monkeypatch)
+    router, _ = make_router(tmp_path, retry_base_s=8.0)
+    assert (await router.complete(MSGS, purpose="x")).text == "ok"
+    assert [c["api_key"] for c in fake.calls] == ["g1", "g2", "g1", "g2", "g1"]
+    assert len(slept) == 2 and 4 <= slept[0] <= 12 and 8 <= slept[1] <= 24
+
+
+async def test_429_on_every_key_exhausts_retries(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    rl = litellm.RateLimitError("tokens per day (TPD)", "groq", GROQ)
+    fake = patch(monkeypatch, {(GROQ, "g1"): [rl] * 4, (GROQ, "g2"): [rl] * 4})
+    slept = record_sleeps(monkeypatch)
+    router, _ = make_router(tmp_path, allow_fallback=False)
+    with pytest.raises(LLMUnavailableError, match=r"key 1.*TPD.*key 2.*TPD"):
+        await router.complete(MSGS, purpose="x")
+    assert [c["api_key"] for c in fake.calls] == ["g1", "g2"] * 4  # 1 try + max 3 retries each
+    assert len(slept) == 3  # one wait per round, not per key
+
+
+async def test_other_error_drops_the_key_429_keeps_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rl = litellm.RateLimitError("slow down", "groq", GROQ)
+    fake = patch(monkeypatch, {(GROQ, "g1"): [RuntimeError("401"), "never"], (GROQ, "g2"): [rl, "ok"]})
+    record_sleeps(monkeypatch)
+    router, _ = make_router(tmp_path)
+    assert (await router.complete(MSGS, purpose="x")).text == "ok"
+    assert [c["api_key"] for c in fake.calls] == ["g1", "g2", "g2"]
 
 
 async def test_cache_only_never_calls_live(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
