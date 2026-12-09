@@ -1,9 +1,10 @@
 """Case Analyst prompt (spec §7.5 prompt contract), kept consistent with kb/step-up-policy.md.
 
 `build_messages` renders the evidence and trims it to a token budget: 6,000 input tokens in Meko
-mode (§8 context budget). Baseline gets the same budget by default (`baseline_prompt_budget`): its
-uncapped prompt (whole history plus all of kb/) was over Groq's free-tier per-request limit for about
-a quarter of its cases, and those cases fell back to STEP_UP, which made the run invalid.
+mode (§8 context budget), 3,500 in baseline mode by default (`baseline_prompt_budget`). The uncapped
+baseline prompt (whole history plus all of kb/) was over Groq's free-tier per-request limit for about
+a quarter of its cases, and at 6,000 a baseline seed (~96 calls that all fill the cap) needs ~590K
+tokens, more than the 400K a day two free-tier keys allow; at 3,500 it needs ~345K.
 """
 
 from __future__ import annotations
@@ -19,13 +20,15 @@ from pydantic import BaseModel
 
 from data.schema import Event, UserProfile
 
-# Baseline prompt cap, in `est_tokens` units. Default: Meko's 6,000, which fits Groq's free tier (every
-# Meko-mode call of the gate runs was answered). SI_BASELINE_PROMPT_TOKENS overrides it, e.g. with a
-# paid Groq tier, where the uncapped prompt fits the model window.
-BASELINE_PROMPT_TOKENS = 6_000
+# Baseline prompt cap, in `est_tokens` units: 3,500 so a baseline seed fits one day of Groq's free tier
+# on two keys (Meko's prompts average ~1.7K, under its own 6,000 cap). SI_BASELINE_PROMPT_TOKENS
+# overrides it, e.g. with a paid Groq tier, where the uncapped prompt fits the model window. Results
+# from different caps are not comparable (runs.config.baseline_prompt_tokens records the cap).
+BASELINE_PROMPT_TOKENS = 3_500
 # kb/ files the baseline keeps longest when it has to cut playbook text (the rest go first, in reverse
-# order, last section first): the step-up policy, then the false-positive guidance.
-BASELINE_PLAYBOOK_PRIORITY = ("step-up-policy.md", "false-positive-guide.md", "ato-typology.md")
+# order, last section first): the false-positive guide (what keeps benign users from a step-up), then
+# the step-up policy, whose rules the system prompt already states.
+BASELINE_PLAYBOOK_PRIORITY = ("false-positive-guide.md", "step-up-policy.md", "ato-typology.md")
 
 
 def baseline_prompt_budget() -> int:

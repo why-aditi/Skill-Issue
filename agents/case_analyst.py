@@ -5,7 +5,7 @@
   si-patterns (promoted list + drafts, listed once per sim hour) matched locally on the latest login's
   infra, and ONE context_search on si-playbooks (top 3 features), cached per run, sim day and query.
   Baseline mode -> no Meko search: every prior signal and the full kb/ text (§11), cut to the
-  baseline prompt cap in `decide` (agents.prompts.baseline_prompt_budget, 6,000 by default).
+  baseline prompt cap in `decide` (agents.prompts.baseline_prompt_budget, 3,500 by default).
 - decide: ONE `llm.complete(json_mode=True, schema=CaseDecision)` (the router does the one repair
   retry). Invalid output / LLM down -> `fallback` forces STEP_UP with llm_error (never ALLOW).
 - record: track_token_usage, artifact_put of the case file for non-ALLOW, optional decisions row.
