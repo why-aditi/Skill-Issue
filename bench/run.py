@@ -1,7 +1,7 @@
 """Benchmark runner (spec §11, Build Phases Phase 5): N seeds x one condition, scored, resumable.
 
-    uv run python -m bench.run --mode baseline --seeds 1..5 --max-runs 1      # one pair per day,
-    uv run python -m bench.run --mode meko --seeds 1..5 --max-runs 1          # baseline first
+    uv run python -m bench.run --mode baseline --seeds 1..5 --max-runs 1      # a baseline day
+    uv run python -m bench.run --mode meko --seeds 1..5 --max-runs 2          # a Meko day: 2 seeds
     uv run python -m bench.run --mode meko --ablation no-promotion --seeds 1,2,3
     uv run python -m bench.run --aggregate-only                               # rewrite CSVs only
 
