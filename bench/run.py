@@ -19,6 +19,8 @@ unanswered call (`RunAborted`): the run is invalid already, and every further ca
 searches and the rest of the day's Groq tokens. Invalid runs are kept on disk (valid=false), excluded
 from the aggregates, and rerun next time; a quota failure also stops the loop so the rest of the seeds
 wait for tomorrow's limits.
+Meko records from before the account-activity line (no `meko_activity_summary: true`, i.e. the first
+Meko seed 1 run) are superseded the same way: kept, left out of the aggregates, rerun (`counts`).
 
 Environment: the same defaults as bench.run_e2e (`set_gate_env`): SI_PLAYBOOK_WRITES=0,
 SI_FINGERPRINTS_THIS_RUN=1, SI_TRACE_TURNS=0, plus --playbook-search / --playbook-datapack. Values
@@ -54,6 +56,7 @@ from pathlib import Path
 from statistics import mean, stdev
 from typing import Any
 
+from agents.prompts import meko_activity_summary_on
 from bench.export import MODES, RESULTS, RunMetric, aggregate
 from bench.run_e2e import Pipeline, add_gate_env_args, gate_env, run_e2e, set_gate_env
 from bench.score import ESCALATE, Dec
@@ -283,9 +286,18 @@ def load_record(path: Path) -> dict[str, Any] | None:
         return None
 
 
+def counts(rec: dict[str, Any] | None) -> bool:
+    """A record that counts toward the results: valid, and for a Meko-mode condition, run with the
+    account-activity line (`agents.prompts.activity_summary`, added after Meko seed 1). Earlier Meko
+    records, which don't carry `meko_activity_summary`, are superseded: kept on disk, rerun, left out
+    of the aggregates."""
+    if not rec or not rec.get("valid"):
+        return False
+    return rec.get("condition") == "baseline" or rec.get("meko_activity_summary") is True
+
+
 def is_done(results_dir: Path, condition: str, seed: int) -> bool:
-    rec = load_record(run_path(results_dir, condition, seed))
-    return bool(rec and rec.get("valid"))
+    return counts(load_record(run_path(results_dir, condition, seed)))
 
 
 async def run_seed(condition: str, seed: int, router: Any, results_dir: Path = RESULTS) -> dict[str, Any]:
@@ -329,6 +341,8 @@ async def run_seed(condition: str, seed: int, router: Any, results_dir: Path = R
         llm_other_errors=guard.other_errors,
         env=gate_env(),
     )
+    if condition != "baseline":
+        rec["meko_activity_summary"] = meko_activity_summary_on()
     path = run_path(results_dir, condition, seed)
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(rec, indent=1, default=str))
@@ -383,7 +397,7 @@ def valid_rows(results_dir: Path) -> dict[str, list[RunMetric]]:
     out: dict[str, list[RunMetric]] = {c: [] for c in CONDITIONS}
     for path in sorted((results_dir / "runs").glob("*_seed*.json")):
         rec = load_record(path)
-        if not rec or not rec.get("valid") or rec.get("condition") not in out:
+        if rec is None or not counts(rec) or rec.get("condition") not in out:
             continue
         for name, value, day in rec["metrics"]:
             out[rec["condition"]].append(
@@ -399,7 +413,7 @@ def benign_check(results_dir: Path = RESULTS, condition: str = "meko") -> dict[s
     runs: dict[str, dict[int, int]] = {condition: {}, "baseline": {}}
     for path in sorted((results_dir / "runs").glob("*_seed*.json")):
         rec = load_record(path)
-        if rec and rec.get("valid") and rec.get("condition") in runs and "benign_escalated" in rec:
+        if rec and counts(rec) and rec.get("condition") in runs and "benign_escalated" in rec:
             runs[rec["condition"]][int(rec["seed"])] = int(rec["benign_escalated"])
     seeds = sorted(runs[condition].keys() & runs["baseline"].keys())
     ours = [runs[condition][s] for s in seeds]

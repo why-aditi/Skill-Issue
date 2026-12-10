@@ -201,6 +201,7 @@ async def test_run_seed_writes_record_and_decisions(faked: dict[str, Any], tmp_p
     assert rec["valid"] and faked["prepared"] == [3] and faked["cleared"] == 1
     on_disk = json.loads(br.run_path(tmp_path, "meko", 3).read_text())
     assert on_disk["metrics"][-1] == ["decision_agreement", 0.75, None]
+    assert on_disk["meko_activity_summary"] is True and br.is_done(tmp_path, "meko", 3)
     (line,) = br.run_path(tmp_path, "meko", 3).with_suffix(".decisions.jsonl").read_text().splitlines()
     assert json.loads(line)["decision"]["action"] == "BLOCK" and json.loads(line)["seed"] == 3
 
@@ -262,7 +263,8 @@ def test_benign_check_compares_means_over_paired_seeds(tmp_path: Path) -> None:
         path = br.run_path(tmp_path, condition, seed)
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(json.dumps({"condition": condition, "seed": seed, "valid": valid,
-                                    "benign_escalated": escalated, "metrics": []}))
+                                    "benign_escalated": escalated, "metrics": [],
+                                    "meko_activity_summary": condition == "meko"}))
 
     assert br.benign_check(tmp_path)["passed"] is False  # nothing paired yet
     # One seed above the baseline (as run 7 vs run 5 could be) but the mean is below: passes.
@@ -334,3 +336,23 @@ async def test_run_aborted_passes_through_the_case_analyst() -> None:
 
     with pytest.raises(br.RunAborted):
         await run(Spent(), None, mode="baseline")
+
+
+def test_meko_records_without_the_activity_line_are_superseded(tmp_path: Path) -> None:
+    def put(condition: str, seed: int, **extra: Any) -> None:
+        path = br.run_path(tmp_path, condition, seed)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps({"run_id": f"{condition}{seed}", "condition": condition, "seed": seed,
+                                    "valid": True, "benign_escalated": 22 + seed,
+                                    "metrics": [["caught_before_takeover", 13, None]], **extra}))
+
+    put("meko", 1)  # Meko seed 1 as first run (e2e_391632bd): no account-activity line
+    put("baseline", 1)  # baseline records never carry the field and still count
+    put("meko", 2, meko_activity_summary=True)
+    put("baseline", 2)
+    assert not br.is_done(tmp_path, "meko", 1) and br.is_done(tmp_path, "baseline", 1)
+    assert br.is_done(tmp_path, "meko", 2)
+    assert br.benign_check(tmp_path)["seeds"] == [2]
+    assert {r[0] for r in br.valid_rows(tmp_path)["meko"]} == {"meko2"}
+    put("meko", 3, meko_activity_summary=False)  # run with SI_MEKO_ACTIVITY_SUMMARY=0
+    assert not br.is_done(tmp_path, "meko", 3)

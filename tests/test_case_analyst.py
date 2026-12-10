@@ -527,3 +527,95 @@ def test_prompt_flags_a_profile_with_no_history() -> None:
     assert NO_HISTORY in user_msg(UserProfile(user_id="u"))
     assert NO_HISTORY in user_msg(None)
     assert NO_HISTORY not in user_msg(UserProfile(user_id="u", usual_asns=[64512]))
+
+
+def _act(i: int, minutes: int, type_: str, device: str = "fp_home", **payload: Any) -> Event:
+    return Event(event_id=f"ev_a{i}", ts=T0 + timedelta(minutes=minutes), day=3, type=type_,
+                 user_id=UID, country="ES", asn=3352, device_fp=device, payload=payload)
+
+
+TRAVEL = [  # decoy: own phone abroad, a usual-size payment to a known payee, a second login
+    _act(1, 0, "login", success=True),
+    _act(2, 30, "txn", kind="payment", amount=70.0, payee_id="pay_1", payee_new=False),
+    _act(3, 300, "login", success=True),
+]
+TAKEOVER = [  # credential stuffing: failed burst, emulator, payee add, large transfer to it
+    _act(1, 0, "login", "fp_x", success=False), _act(2, 1, "login", "fp_x", success=False),
+    _act(3, 2, "login", "fp_x", success=True), _act(4, 4, "device", "fp_x", action="register"),
+    _act(5, 7, "txn", "fp_x", kind="payee_add", amount=0.0, payee_id="mule", payee_new=True),
+    _act(6, 9, "txn", "fp_x", kind="transfer", amount=600.0, payee_id="mule", payee_new=True),
+    _act(7, 10, "txn", "fp_x", kind="payment", amount=1.0, payee_id="mule", payee_new=True),
+    _act(8, 11, "support", None, kind="password_reset", contact_change=False),  # type: ignore[arg-type]
+]
+HOME = UserProfile(user_id=UID, home_country="NO", known_devices=["fp_home"], avg_txn_amount=80.0)
+
+
+def _summary(events: Sequence[Event]) -> str:
+    from agents.prompts import activity_summary
+
+    return activity_summary(events, HOME, amount_avg_multiple=3.0, test_amount_max=2.0, hours=48)
+
+
+def test_activity_summary_counts_what_followed_the_login() -> None:
+    s = _summary(TRAVEL)
+    assert s.startswith("last 48 h up to this case (counts from the event log): ")
+    for part in ("2 successful logins, no failed logins",
+                 "1 payment or transfer (largest 0.9x the usual amount)", "no new payees",
+                 "no test-size payments (under 2)", "no payments over 3x the usual amount",
+                 "no contact changes", "no password resets", "every device in the profile"):
+        assert part in s
+    t = _summary(TAKEOVER)
+    for part in ("1 successful login, 2 failed logins",
+                 "2 payments or transfers (largest 7.5x the usual amount)", "1 new payee;",
+                 "1 test-size payment", "1 payment over 3x", "1 password reset",
+                 "1 device not in the profile", "1 support contact"):
+        assert part in t
+    # counts only: no verdict words for the model to copy
+    for word in ("normal", "suspicious", "safe", "risky", "attack"):
+        assert word not in s and word not in t
+
+
+def test_activity_line_is_meko_only_and_never_cut() -> None:
+    from agents.prompts import build_messages
+
+    line = _summary(TRAVEL)
+    pb = [_ev(f"false-positive-guide.md#{i}", "playbook", "x" * 4000) for i in range(1, 4)]
+
+    def user_msg(mode: str, budget: int) -> tuple[str, bool]:
+        msgs, cut = build_messages(case_id="c", user_id=UID, profile=HOME, trigger=TRAVEL[-1], events=TRAVEL,
+                                   signals=[], patterns=[], playbooks=pb, mode=mode,  # type: ignore[arg-type]
+                                   budget=budget, activity=line)
+        return msgs[1]["content"], cut
+
+    meko, cut = user_msg("meko", 1500)
+    assert cut and "account_activity:\n- " + line in meko and "x" * 4000 not in meko
+    assert "pay_1" not in meko  # still no raw event list in Meko mode
+    base, _ = user_msg("baseline", 128_000)
+    assert "account_activity" not in base and "pay_1" in base
+
+
+async def test_case_analyst_adds_the_activity_line_in_meko_mode(monkeypatch: pytest.MonkeyPatch) -> None:
+    def prompt(llm: FakeLLM) -> str:
+        return "\n".join(m["content"] for m in llm.calls[0]["messages"])
+
+    monkeypatch.delenv("SI_MEKO_ACTIVITY_SUMMARY", raising=False)
+    llm = FakeLLM([ALLOW])
+    await run(llm, None)
+    assert "account_activity:\n- last 48 h up to this case" in prompt(llm)
+    assert "no payments or transfers" in prompt(llm)
+
+    monkeypatch.setenv("SI_MEKO_ACTIVITY_SUMMARY", "0")  # reproduces Meko runs before Dec 2026
+    llm = FakeLLM([ALLOW])
+    await run(llm, None)
+    assert "account_activity" not in prompt(llm)
+
+
+def test_run_config_records_the_activity_line(monkeypatch: pytest.MonkeyPatch) -> None:
+    from bench.run_e2e import GATE_ENV, _run_config
+
+    monkeypatch.delenv("SI_MEKO_ACTIVITY_SUMMARY", raising=False)
+    assert _run_config("meko")["meko_activity_summary"] is True
+    monkeypatch.setenv("SI_MEKO_ACTIVITY_SUMMARY", "0")
+    assert _run_config("meko")["meko_activity_summary"] is False
+    assert "meko_activity_summary" not in _run_config("baseline")
+    assert "SI_MEKO_ACTIVITY_SUMMARY" in GATE_ENV

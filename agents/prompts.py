@@ -31,6 +31,74 @@ BASELINE_PROMPT_TOKENS = 3_500
 BASELINE_PLAYBOOK_PRIORITY = ("false-positive-guide.md", "step-up-policy.md", "ato-typology.md")
 
 
+# Meko mode shows no raw event list (§7.5), and an event that scores under the signal threshold (a
+# routine payment to a known payee) never becomes a signal, so without this line Meko cannot see that
+# nothing risky followed a login, the test the policy sets for takeover. Counts only, built in code
+# from the events gathered for the case (the same ones baseline shows, up to the case). On by default
+# since Dec 2026 (after the first Meko seed 1 run); SI_MEKO_ACTIVITY_SUMMARY=0 reproduces earlier runs.
+ACTIVITY_SUMMARY_ENV = "SI_MEKO_ACTIVITY_SUMMARY"
+
+
+def meko_activity_summary_on() -> bool:
+    return (os.getenv(ACTIVITY_SUMMARY_ENV) or "1").strip().lower() not in ("0", "false", "no", "off")
+
+
+def activity_summary(
+    events: Sequence[Event],
+    profile: UserProfile | None,
+    *,
+    amount_avg_multiple: float,
+    test_amount_max: float,
+    hours: int,
+) -> str:
+    """One line of counts over `events` (the case's gather window, up to and including the trigger):
+    logins, money movement and the takeover actions the policy names. No verdict words."""
+    avg = profile.avg_txn_amount if profile is not None else 0.0
+    known = set(profile.known_devices) if profile is not None else set()
+    ok = sum(1 for e in events if e.type == "login" and e.payload.get("success"))
+    failed = sum(1 for e in events if e.type == "login" and e.payload.get("success") is False)
+    txns = [e for e in events if e.type == "txn" and e.payload.get("kind") != "payee_add"]
+    amounts = [float(e.payload.get("amount") or 0.0) for e in txns]
+    new_payees = {
+        e.payload.get("payee_id") for e in events
+        if e.type == "txn" and (e.payload.get("payee_new") or e.payload.get("kind") == "payee_add")
+    }
+    tests = sum(1 for a in amounts if 0 < a < test_amount_max)
+    large = sum(1 for a in amounts if avg > 0 and a > amount_avg_multiple * avg)
+    support = [e for e in events if e.type == "support"]
+    contact = sum(
+        1 for e in support if e.payload.get("contact_change") or e.payload.get("kind") == "phone_change"
+    )
+    resets = sum(1 for e in support if e.payload.get("kind") == "password_reset")
+    new_devices = {
+        e.device_fp for e in events
+        if e.device_fp and e.device_fp not in known and (e.type == "login" or e.type == "device")
+    }
+
+    def n(k: int, one: str, many: str | None = None) -> str:
+        return f"no {many or one + 's'}" if k == 0 else f"{k} {one if k == 1 else many or one + 's'}"
+
+    if txns:
+        top = max(amounts)
+        size = f"largest {top / avg:.1f}x the usual amount" if avg > 0 else f"largest {top:.2f}"
+        money = f"{n(len(txns), 'payment or transfer', 'payments or transfers')} ({size})"
+    else:
+        money = "no payments or transfers"
+    parts = [
+        f"{n(ok, 'successful login')}, {n(failed, 'failed login')}",
+        money,
+        n(len(new_payees), "new payee"),
+        f"{n(tests, 'test-size payment')} (under {test_amount_max:g})",
+        f"{n(large, 'payment', 'payments')} over {amount_avg_multiple:g}x the usual amount",
+        n(contact, "contact change"),
+        n(resets, "password reset"),
+        (f"{n(len(new_devices), 'device', 'devices')} not in the profile" if new_devices
+         else "every device in the profile"),
+        n(len(support), "support contact"),
+    ]
+    return f"last {hours} h up to this case (counts from the event log): " + "; ".join(parts)
+
+
 def baseline_prompt_budget() -> int:
     return int(os.getenv("SI_BASELINE_PROMPT_TOKENS") or BASELINE_PROMPT_TOKENS)
 
@@ -136,6 +204,7 @@ def _render(
     playbooks: Sequence[Evidence],
     notes: Sequence[str],
     include_events: bool,
+    activity: str | None = None,
 ) -> list[dict[str, str]]:
     def block(items: Sequence[str]) -> str:
         return "\n".join(items) if items else "(none)"
@@ -149,6 +218,8 @@ def _render(
     parts += [
         "trigger_event:\n" + (_event_line(trigger) if trigger else "(none)"),
     ]
+    if activity:
+        parts.append("account_activity:\n- " + activity)
     if include_events:
         parts.append("events (oldest first):\n" + block([_event_line(e) for e in events]))
     parts += [
@@ -176,11 +247,13 @@ def build_messages(
     budget: int,
     notes: Sequence[str] = (),
     recent_after: datetime | None = None,
+    activity: str | None = None,
 ) -> tuple[list[dict[str, str]], bool]:
     """Messages within `budget` tokens, and whether anything had to be cut.
 
     Meko mode drops the weakest context first (lowest-ranked playbook passage, lowest-score signal,
-    weakest fingerprint) and shows no raw event list (§7.5 contract). Baseline shows everything it fits
+    weakest fingerprint) and shows no raw event list (§7.5 contract); `activity` (one line of counts,
+    `activity_summary`) is never cut. Baseline shows everything it fits
     and cuts in this order: events before `recent_after` (Meko's gather window), oldest first; playbook
     sections, lowest `_playbook_rank` first; signals, oldest first; the remaining events, oldest first."""
     ev: list[Any] = list(events)
@@ -206,7 +279,8 @@ def build_messages(
     def render() -> list[dict[str, str]]:
         order = (lambda xs: xs) if mode == "baseline" else (lambda xs: list(reversed(xs)))
         return _render(
-            case_id, user_id, profile, trigger, ev, order(sg), order(pt), order(pb), notes, mode == "baseline"
+            case_id, user_id, profile, trigger, ev, order(sg), order(pt), order(pb), notes,
+            mode == "baseline", activity if mode == "meko" else None,
         )
 
     msgs, truncated = render(), False

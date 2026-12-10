@@ -332,12 +332,15 @@ def score_stored(run_id: str) -> E2EResult:
 
 
 def _run_config(mode: str) -> dict[str, Any]:
-    """runs.config for an e2e run; baseline runs record their prompt cap (SI_BASELINE_PROMPT_TOKENS)."""
-    from agents.prompts import baseline_prompt_budget
+    """runs.config for an e2e run: baseline runs record their prompt cap (SI_BASELINE_PROMPT_TOKENS),
+    Meko runs whether the prompt had the account-activity line (SI_MEKO_ACTIVITY_SUMMARY)."""
+    from agents.prompts import baseline_prompt_budget, meko_activity_summary_on
 
     cfg: dict[str, Any] = {"e2e": True}
     if mode == "baseline":
         cfg["baseline_prompt_tokens"] = baseline_prompt_budget()
+    else:
+        cfg["meko_activity_summary"] = meko_activity_summary_on()
     return cfg
 
 async def run_e2e(mode: str = "meko", pipeline: Pipeline | None = None, seed: int = 42) -> E2EResult:
@@ -437,7 +440,7 @@ def report(r: E2EResult, fails: list[str], title: str) -> str:
 
 
 GATE_ENV = ("SI_PLAYBOOK_WRITES", "SI_FINGERPRINTS_THIS_RUN", "SI_TRACE_TURNS", "SI_PLAYBOOK_SEARCH",
-            "SI_PLAYBOOK_DATAPACK", "SI_BASELINE_PROMPT_TOKENS")
+            "SI_PLAYBOOK_DATAPACK", "SI_BASELINE_PROMPT_TOKENS", "SI_MEKO_ACTIVITY_SUMMARY")
 
 
 def add_gate_env_args(ap: argparse.ArgumentParser) -> None:

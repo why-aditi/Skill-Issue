@@ -10,7 +10,7 @@ Built for **ContextCon** (Meko by YugabyteDB × HackerEarth). It targets theme 0
 ![Python 3.12](https://img.shields.io/badge/python-3.12-blue)
 ![Next.js 15](https://img.shields.io/badge/next.js-15-black)
 
-> **Status (Dec 8, 2026): Phase 2 gate passed, 4 of 5 returning attackers stopped by memory.** The agents, the Meko client and the LLM router run end to end on Meko Cloud, and the Phase 2 go/no-go gate passes (see [Benchmark](#benchmark)). The 5 + 5 seed benchmark (baseline days and Meko days on Groq's free tier, done by Dec 16), the demo link and the video come next. No number in this README is a placeholder dressed up as a result.
+> **Status (Dec 8, 2026): Phase 2 gate passed, 4 of 5 returning attackers stopped by memory.** The agents, the Meko client and the LLM router run end to end on Meko Cloud, and the Phase 2 go/no-go gate passes (see [Benchmark](#benchmark)). The 5 + 5 seed benchmark (baseline days and Meko days on Groq's free tier, done by Dec 17; Meko seed 1 is rerun with the account-activity line added after it, see [methodology](docs/methodology.md#meko-account-activity-line)), the demo link and the video come next. No number in this README is a placeholder dressed up as a result.
 
 ---
 
