@@ -44,7 +44,13 @@ from pydantic import BaseModel, ValidationError
 from agents.config import AgentsConfig
 from agents.contracts import Case, CaseDecision, DecisionRecord, Signal
 from agents.ports import LLMPort, MekoPort, ProfileStore
-from agents.prompts import Evidence, baseline_prompt_budget, build_messages
+from agents.prompts import (
+    Evidence,
+    activity_summary,
+    baseline_prompt_budget,
+    build_messages,
+    meko_activity_summary_on,
+)
 from data.schema import Event, UserProfile
 from llm.models import LLMClient, LLMError, LLMOutputError
 from meko.client import MekoClient, MekoError
@@ -581,6 +587,12 @@ def build_case_analyst(
             events = state.get("events", [])
             trigger = next((e for e in events if e.event_id == case.trigger_event_id), None)
             notes = ["retrieval failed: context is incomplete"] if state.get("retrieval_error") else []
+            activity = None
+            if mode == "meko" and meko_activity_summary_on():
+                activity = activity_summary(
+                    events, state.get("profile"), amount_avg_multiple=cfg.transaction.amount_avg_multiple,
+                    test_amount_max=cfg.transaction.test_amount_max, hours=ca.gather_hours,
+                )
             msgs, truncated = build_messages(
                 case_id=case.case_id,
                 user_id=case.user_id,
@@ -594,6 +606,7 @@ def build_case_analyst(
                 budget=MEKO_PROMPT_BUDGET if mode == "meko" else baseline_prompt_budget(),
                 notes=notes,
                 recent_after=case.opened_at - timedelta(hours=ca.gather_hours),
+                activity=activity,
             )
             out["truncated"] = truncated
             out["prompt_hash"] = hashlib.sha256(json.dumps(msgs, sort_keys=True).encode()).hexdigest()

@@ -9,7 +9,7 @@ The claim used to be "catch returning attackers earlier". On our data every orig
 | | Baseline | Meko |
 |---|---|---|
 | Agents, rules, weights, prompts, model | identical | identical |
-| Context for the Case Analyst | All of the account's events, every prior signal and the full playbook text, stuffed into the prompt and cut to 3,500 input tokens in the benchmark (see "Baseline prompt cap" below). Cut first: events older than Meko's 48 h window, oldest first; then playbook sections, keeping the false-positive guide longest and the step-up policy next (its rules are also in the system prompt); then signals; then the recent events. A cut prompt is flagged in it and on the decision | The last 48 h of events, the account's signals in the 24 h risk window, the fingerprints in `si-patterns` that match the latest login's infrastructure, and the top playbook passages from one `context_search`; capped at 6,000 input tokens |
+| Context for the Case Analyst | All of the account's events, every prior signal and the full playbook text, stuffed into the prompt and cut to 3,500 input tokens in the benchmark (see "Baseline prompt cap" below). Cut first: events older than Meko's 48 h window, oldest first; then playbook sections, keeping the false-positive guide longest and the step-up policy next (its rules are also in the system prompt); then signals; then the recent events. A cut prompt is flagged in it and on the decision | The last 48 h of events, the account's signals in the 24 h risk window, the fingerprints in `si-patterns` that match the latest login's infrastructure, the top playbook passages from one `context_search`, and one line of counts over the 48 h events (logins, payments, new payees, contact changes, password resets, new devices; see "Meko account-activity line" below); capped at 6,000 input tokens. No raw event list |
 | Cross-agent learning | none: each agent sees only its own history | promoted fingerprints shared through `si-patterns` |
 | Pattern boost | off | on |
 | Meko | — | local `meko` on one machine (same engine as Cloud, no quota) |
@@ -29,22 +29,30 @@ The only thing that changes is how context reaches the Case Analyst, and whether
 
 Uncapped, the baseline prompt was the account's whole history plus all of `kb/` (close to 6,000 tokens of playbook text on its own, by our estimate). On Groq's free tier about a quarter of baseline requests were over the model's per-request token limit ("Request too large"). Those cases fell back to STEP_UP, which made every baseline run invalid under `bench/run.py` and stopped its loop, and the forced STEP_UPs inflated the baseline's benign count, which flattered Meko on the benign check. So the baseline is capped. The first cap was Meko's 6,000 input tokens, but every baseline call fills the cap (about 6.1K tokens a call, about 96 calls a seed, so about 590K tokens), more than the 400K a day our two free-tier keys allow. The baseline cap is therefore 3,500 (the default; `SI_BASELINE_PROMPT_TOKENS` overrides it), about 345K tokens a seed; about 4K is the most that fits in a day, with no margin. At 3,500 a baseline prompt keeps the system prompt, the profile, the last 48 h of events, the account's signals and the whole false-positive guide (travel, VPNs, shared devices, new phones, explainable payments), plus as much of the step-up policy as fits; older history and the attack-typology and fraud-ring guides are cut. The false-positive guide is kept before the step-up policy because the system prompt already states the step-up rules, and because it is what keeps benign users from a step-up: cutting it would inflate the baseline's benign count and flatter Meko on the benign check. Meko keeps its 6,000 cap; its prompts average about 1.7K tokens. The account profile (usual countries, networks, devices) is always in the prompt, so cutting older raw events loses less than it seems. The cap is recorded in `runs.config.baseline_prompt_tokens`. With a paid Groq tier the cap can be lifted (`SI_BASELINE_PROMPT_TOKENS=128000`); results from capped and uncapped baselines are not comparable.
 
+### Meko account-activity line
+
+Meko mode shows no raw event list (§7.5), only signals, and an event that scores under the signal threshold never becomes one. A usual-size payment to a known payee is such an event. So Meko could see that a login was risky but not that nothing risky followed it, which is what the policy says to judge a takeover on ("Takeover shows in what happens after the login"). On seed 1 this cost Meko both travel decoys. Each case opens on the traveller's second login, after a usual-size payment to a known payee. The baseline, which sees the raw events, allowed both (confidence 0.82–0.85). Meko stepped both up at 0.55, citing only the new country, ASN and hour, and the policy pairs confidence under 0.6 with STEP_UP.
+
+From the Meko seed 1 rerun (Dec 11) on, the Meko prompt has one `account_activity` line (`agents.prompts.activity_summary`), built in code, not by an LLM, from the same 48 h of events the case gathered, up to the case. It holds counts only, for example: "3 successful logins, no failed logins; 1 payment or transfer (largest 0.9x the usual amount); no new payees; no test-size payments (under 2); no payments over 3x the usual amount; no contact changes; no password resets; every device in the profile; no support contacts". The thresholds are the transaction scorer's. There are no verdict words, and it is about 80 tokens and never cut. The baseline prompt is unchanged, since it already shows these events. `runs.config.meko_activity_summary` records whether a Meko run had the line; `SI_MEKO_ACTIVITY_SUMMARY=0` turns it off to reproduce earlier Meko runs.
+
+The change was made after Meko seed 1, the only Meko run so far, and before any other seed. Meko seed 1 is rerun with the line. `bench.run` counts a Meko record only if it carries `meko_activity_summary: true`, so the first run, e2e_391632bd, stays on disk for reference but is left out of the results, and the resumable command reruns that seed. All 5 reported Meko seeds run the same code.
+
 ## Runs
 
-- **5 seeds per condition, the same seed list for both** (seeds 1–5), done by Dec 16 with Dec 17 spare for a rerun, so seeds 6 and up are unlikely before the results window. A seed varies event jitter and benign noise, never the campaigns.
+- **5 seeds per condition, the same seed list for both** (seeds 1–5), done by Dec 17 (the Meko seed 1 rerun took the spare day), so seeds 6 and up are unlikely before the results window. A seed varies event jitter and benign noise, never the campaigns.
 - **Full 5-day replay per run** of about 1,950 events: 300 users and 15 planted campaigns, 5 of them returning attackers (see [README § Data](../README.md#data)).
 - **Baseline days and Meko days on the free tier.** Groq's free tier allows about 200K gpt-oss-120b tokens per key per day, 400K on our two keys; the Librarian's Qwen calls count against Qwen's own daily limit. A baseline seed at the 3,500 cap uses about 345K gpt-oss tokens (about 96 calls), so it needs a day to itself. A Meko seed uses about 180K gpt-oss tokens (plus about 19K Qwen), so two fit in one day. Each Meko day also uses about 60 Field-key searches. The schedule:
 
   | Day | Runs |
   |---|---|
-  | Dec 9 | Meko seed 1 |
+  | Dec 9 | Meko seed 1 (without the account-activity line; superseded) |
   | Dec 10 | baseline seed 1 |
-  | Dec 11 | Meko seeds 2 and 3 |
+  | Dec 11 | Meko seeds 1 (rerun, with the line) and 2 |
   | Dec 12 | baseline seed 2 |
   | Dec 13 | baseline seed 3 |
-  | Dec 14 | Meko seeds 4 and 5 |
+  | Dec 14 | Meko seeds 3 and 4 |
   | Dec 15–16 | baseline seeds 4 and 5 |
-  | Dec 17 | spare, for a rerun |
+  | Dec 17 | Meko seed 5 |
  Nothing else runs on Groq on benchmark days (no demos, no gate reruns). A run that hits the limit stops at that call and is rerun the next day (`RunAborted`). Groq's per-minute limit (about 8K tokens per key) only slows a run: the router tries the other key, then backs off 8/16/32 s.
 - **Meko searches:** about 40 Field-key `context_search` calls per Meko seed, so about 200–250 for 5 seeds with reruns. Baseline seeds make none.
 
@@ -107,7 +115,7 @@ uv run python -m bench.score --run-id <run_id>    # metrics for a run
 uv run python -m bench.export                     # aggregate -> bench/results/*.csv
 ```
 
-The 5 + 5 seeds on the schedule above, resumable (a seed with a valid record is skipped, so the same command picks up the next seed): one baseline seed on a baseline day, two Meko seeds on a Meko day.
+The 5 + 5 seeds on the schedule above, resumable (a seed with a valid record is skipped, so the same command picks up the next seed): one baseline seed on a baseline day, two Meko seeds on a Meko day (one on Dec 17).
 
 ```sh
 uv run python -m bench.run --mode baseline --seeds 1..5 --max-runs 1   # baseline day; cap 3,500 (default)
@@ -130,5 +138,6 @@ uv run python -m bench.run --mode meko --seeds 1..5 --max-runs 2 --playbook-sear
 - **Victims, not cases.** The aggregator opens one case per account per 24 h, so a low-and-slow attack that spans two days gave one victim 2 cases, which used to be enough to promote (ls_02 on the synthetic data). Promotion now counts distinct accounts. Drafts written before this change, which don't record their accounts, fall back to the case count until a new case is merged into them.
 - **Promoted fingerprints outlive runs.** Meko cannot delete a promoted memory over MCP, and a delete in the web UI leaves it in the `memory_get_all` listing, so fingerprints promoted in one run are still listed in the next. In run e2e_e7291910 they blocked four originals on day 1, so no return could count (rule 1). `bench.run_e2e` therefore sets `SI_FINGERPRINTS_THIS_RUN=1`: the pattern check and the Case Analyst use only promoted fingerprints that the run itself drafted (`patterns.features.run_id`). For the same reason, the Librarian doesn't merge a gate run's confirmed case into an earlier run's fingerprint: the merged fingerprint would keep the earlier run's id and stay hidden from the run that learned it, so it drafts a new one. Other runs, such as the demo, keep memory across runs.
 - **Capped baseline.** The baseline sees 3,500 tokens per decision, not the whole history or all of `kb/` (see "Baseline prompt cap"). That is about twice Meko's typical prompt, but it cuts older history, the attack-typology and fraud-ring guides and, for cases with many recent events, most of the step-up policy (whose rules the system prompt repeats). A stronger baseline with the full history needs a paid Groq tier.
+- **Meko condition changed after seed 1.** The account-activity line was added after the first Meko run, prompted by its two travel-decoy step-ups (see "Meko account-activity line"). Meko seed 1 is rerun so every reported Meko seed has it, but the fix was chosen after seeing one seed's results. It gives Meko counts over events the baseline already sees in full, not new data.
 - **One decision model.** All decisions come from gpt-oss-120b, so results may not transfer to other models. The Librarian's fingerprint drafts come from Qwen; the fingerprint fields the pattern check matches on (ASN, IP prefix, UA family, device) are set in code, not by the model.
 - **Thin baselines.** Sampled users average about 6 history logins, so behavioural features such as usual login hours are noisy for benign users.
