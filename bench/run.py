@@ -25,6 +25,8 @@ Meko seed 1 run) are superseded the same way: kept, left out of the aggregates, 
 Environment: the same defaults as bench.run_e2e (`set_gate_env`): SI_PLAYBOOK_WRITES=0,
 SI_FINGERPRINTS_THIS_RUN=1, SI_TRACE_TURNS=0, plus --playbook-search / --playbook-datapack. Values
 already in the environment win; each record keeps the values it ran with under "env".
+Failed Meko retrievals (`RetrievalFailures`) are counted on the record (`meko_retrieval_errors`, with case
+ids and error types in `meko_retrieval_failures`); they don't make a run invalid.
 
 Cache: §11 says "cache cleared between conditions so token counts are real"; this clears it before
 EVERY run (stricter) and uses its own directory llm/.cache/bench so the demo cache is never touched.
@@ -47,6 +49,7 @@ import argparse
 import asyncio
 import csv
 import json
+import logging
 import re
 import sys
 from collections.abc import Awaitable, Callable
@@ -300,6 +303,40 @@ def is_done(results_dir: Path, condition: str, seed: int) -> bool:
     return counts(load_record(run_path(results_dir, condition, seed)))
 
 
+class RetrievalFailures(logging.Handler):
+    """Collects the Case Analyst's failed Meko retrievals (context_search / memory_get_all timeouts and
+    errors) during one run, from the `retrieval_failure` field of its "retrieval failed" warning. The
+    case still gets a decision (the analyst decides without the missing context, flagged in the prompt),
+    so a failure doesn't make a run invalid; the seed record counts them so they can be reported."""
+
+    def __init__(self) -> None:
+        super().__init__(logging.WARNING)
+        self.failures: list[dict[str, str]] = []
+        self._saved: tuple[bool, int] = (False, logging.NOTSET)
+
+    def emit(self, record: logging.LogRecord) -> None:
+        f = getattr(record, "retrieval_failure", None)
+        if isinstance(f, dict):
+            self.failures.append({k: str(v) for k, v in f.items()})
+
+    def __enter__(self) -> RetrievalFailures:
+        # A logging config applied in-process (alembic's fileConfig disables existing loggers) would
+        # otherwise make the count read 0, so the logger is kept on for the run and restored after.
+        lg = logging.getLogger("agents.case_analyst")
+        self._saved = (lg.disabled, lg.level)
+        lg.disabled = False
+        if lg.getEffectiveLevel() > logging.WARNING:
+            lg.setLevel(logging.WARNING)
+        lg.addHandler(self)
+        return self
+
+    def __exit__(self, *_: object) -> None:
+        lg = logging.getLogger("agents.case_analyst")
+        lg.removeHandler(self)
+        lg.disabled, level = self._saved
+        lg.setLevel(level)
+
+
 async def run_seed(condition: str, seed: int, router: Any, results_dir: Path = RESULTS) -> dict[str, Any]:
     """One full scored run for (condition, seed); writes and returns its record. A run the guard stops
     (`RunAborted`) is recorded as invalid with `aborted` set and no scores."""
@@ -307,8 +344,10 @@ async def run_seed(condition: str, seed: int, router: Any, results_dir: Path = R
     router.clear_cache()
     guard = GuardedLLM(router, abort=True)
     rec: dict[str, Any]
+    retrieval = RetrievalFailures()
     try:
-        r = await run_e2e(condition, make_pipeline(condition, guard), seed)
+        with retrieval:
+            r = await run_e2e(condition, make_pipeline(condition, guard), seed)
     except RunAborted as e:
         run_id = e.run_id
         reasons = guard.invalid_reasons
@@ -340,6 +379,8 @@ async def run_seed(condition: str, seed: int, router: Any, results_dir: Path = R
         llm_cache_hits=guard.cache_hits,
         llm_other_errors=guard.other_errors,
         env=gate_env(),
+        meko_retrieval_errors=len(retrieval.failures),
+        meko_retrieval_failures=retrieval.failures,
     )
     if condition != "baseline":
         rec["meko_activity_summary"] = meko_activity_summary_on()
