@@ -356,9 +356,14 @@ async def test_slow_meko_search_hits_deadline(monkeypatch: pytest.MonkeyPatch) -
 
     monkeypatch.setattr(ca, "SEARCH_DEADLINE_S", 0.05)
     monkeypatch.setattr(meko, "context_search", hang)
-    rec = await run(FakeLLM([BLOCK]), meko)
+    from bench.run import RetrievalFailures
+
+    with RetrievalFailures() as failed:
+        rec = await run(FakeLLM([BLOCK]), meko)
     # the playbook search timed out, but the listed promoted fingerprint still reached the analyst
     assert rec.decision.action == "BLOCK" and rec.block_reason == ca.FINGERPRINT_REASON
+    # bench.run counts the failure on the seed record
+    assert [(f["case_id"], f["error"]) for f in failed.failures] == [("c_001", "TimeoutError")]
 
     ca.clear_retrieval_caches()
     monkeypatch.setattr(meko, "memory_get_all", hang)

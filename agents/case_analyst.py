@@ -549,7 +549,10 @@ def build_case_analyst(
                     ][: ca.playbook_excerpts]
                 playbooks = list(_PLAYBOOKS.get(key, []))
             except (MekoError, TimeoutError) as exc:
-                log.warning("case %s: retrieval failed: %s", case.case_id, exc or type(exc).__name__)
+                # `retrieval_failure` is read by bench.run (RetrievalFailures) for the seed record.
+                log.warning("case %s: retrieval failed: %s", case.case_id, exc or type(exc).__name__,
+                            extra={"retrieval_failure": {"case_id": case.case_id, "error": type(exc).__name__,
+                                                         "detail": str(exc)[:200]}})
                 error = True
             how = (f"{searches} context_search call(s) (si-playbooks; 0 = cached), this run's signals, "
                    "and the listed fingerprints matched on infra")

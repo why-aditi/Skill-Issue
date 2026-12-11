@@ -2,6 +2,7 @@
 
 import csv
 import json
+import logging
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -163,6 +164,12 @@ def faked(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
 
     def fake_pipeline(run_id: str, mode: str, bus: Any, *, llm: Any, **_: Any) -> Any:
         async def on_event(_: Any) -> None:
+            if state.get("retrieval_fails"):  # as the Case Analyst logs a failed Meko search
+                logging.getLogger("agents.case_analyst").warning(
+                    "case c_1: retrieval failed: ConnectTimeout",
+                    extra={"retrieval_failure": {"case_id": "c_1", "error": "MekoError",
+                                                 "detail": "timeout"}},
+                )
             try:
                 await llm.complete(
                     [{"role": "user", "content": "evidence json"}], purpose="case_analyst", run_id=run_id
@@ -202,8 +209,33 @@ async def test_run_seed_writes_record_and_decisions(faked: dict[str, Any], tmp_p
     on_disk = json.loads(br.run_path(tmp_path, "meko", 3).read_text())
     assert on_disk["metrics"][-1] == ["decision_agreement", 0.75, None]
     assert on_disk["meko_activity_summary"] is True and br.is_done(tmp_path, "meko", 3)
+    assert on_disk["meko_retrieval_errors"] == 0 and on_disk["meko_retrieval_failures"] == []
     (line,) = br.run_path(tmp_path, "meko", 3).with_suffix(".decisions.jsonl").read_text().splitlines()
     assert json.loads(line)["decision"]["action"] == "BLOCK" and json.loads(line)["seed"] == 3
+
+
+async def test_run_seed_counts_failed_meko_retrievals(faked: dict[str, Any], tmp_path: Path) -> None:
+    faked["retrieval_fails"] = True
+    rec = await br.run_seed("meko", 1, faked["router"], tmp_path)
+    assert rec["valid"]  # the case still got a decision: reported, not invalid
+    assert rec["meko_retrieval_errors"] == 1
+    assert rec["meko_retrieval_failures"] == [{"case_id": "c_1", "error": "MekoError", "detail": "timeout"}]
+    faked["retrieval_fails"] = False
+    rec = await br.run_seed("meko", 2, faked["router"], tmp_path)
+    assert rec["meko_retrieval_errors"] == 0  # the handler is removed after each run
+
+
+def test_retrieval_failures_survive_a_disabled_logger() -> None:
+    lg = logging.getLogger("agents.case_analyst")
+    was = lg.disabled
+    lg.disabled = True  # what logging.config.fileConfig does to existing loggers (alembic's env.py)
+    try:
+        with br.RetrievalFailures() as failed:
+            lg.warning("x", extra={"retrieval_failure": {"case_id": "c_9", "error": "MekoError"}})
+        assert failed.failures == [{"case_id": "c_9", "error": "MekoError"}]
+        assert lg.disabled  # restored
+    finally:
+        lg.disabled = was
 
 
 async def test_run_condition_resumes_and_respects_max_runs(faked: dict[str, Any], tmp_path: Path) -> None:
