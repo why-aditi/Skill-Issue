@@ -190,6 +190,7 @@ class Pipeline:
         self.next_auto_approve: datetime | None = None
         self._queue: asyncio.Queue[Message] | None = None
         self._watcher: asyncio.Task[None] | None = None
+        self._warm = self.lib is not None  # librarian client not used yet: warm it on the first event
 
     # ---- bus watcher: day_end -> nightly self-learning ---------------------------
     async def _watch(self, q: asyncio.Queue[Message]) -> None:
@@ -234,6 +235,18 @@ class Pipeline:
                 pass
         if self._queue is not None:
             self.bus.unsubscribe(self._queue)
+
+    async def warm_librarian(self) -> None:
+        """Open the librarian client's session, datapack ids and working conversation now. Cold, that is
+        ~11-15 s on Meko Cloud (datapack_list ~8.5 s, conversation_create ~2.6 s, Dec 2026); its first use
+        was the Case Analyst's fingerprint listing on case 1, inside the 8 s search deadline, so case 1
+        lost retrieval in every benchmark seed. Same calls, moved out of the deadline."""
+        assert self.lib is not None
+        try:
+            await self.lib.datapack_list()
+            await self.lib.working_conversation()
+        except MekoError as exc:  # not fatal: the first case retries them under its deadline
+            log.warning("librarian warm-up failed: %s", exc)
 
     # ---- Meko: pattern check + signal memory --------------------------------------
     async def pattern_hits(self, event: Event) -> list[PatternHit]:
@@ -437,6 +450,9 @@ class Pipeline:
 
     async def __call__(self, event: Event) -> None:
         await self._sync_bus()
+        if self._warm:
+            self._warm = False
+            await self.warm_librarian()
         await self.auto_approve(event.ts)
         if isinstance(self.store, InMemoryStore):
             self.store.add_event(event)  # the analyst's gather step reads it back

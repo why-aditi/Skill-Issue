@@ -346,3 +346,18 @@ def test_high_band_match_after_step_up_opens_one_more_case() -> None:
     p.actions["c1"] = "BLOCK"
     p.escalated.clear()
     assert not p.escalate(ev("e3", 13), risk(13))  # only after a STEP_UP
+
+
+async def test_first_event_warms_librarian_client(decisions: list[Case]) -> None:
+    """The librarian client's first calls (datapack_list + conversation_create, ~11 s cold on Meko Cloud)
+    happen on the first event, not inside case 1's 8 s retrieval deadline (seeds 1-5 lost it every time)."""
+    vics = [victim("u_w")]
+    events = campaign("cs_01", vics)
+    bus, log = EventBus(), MemoryCallLog()
+    lib, field = FakeMeko.pair(logger=log)
+    p = pipeline("r_w", "meko", bus, cfg=CFG, meko=field, llm=FakeLLM([]), store=store_for(vics))
+    await p(events[0])
+    warm = {r.tool for r in log.records if r.identity == "librarian"}
+    assert {"datapack_list", "conversation_create"} <= warm
+    await run(p, events[1:], bus)
+    assert sum(r.tool == "datapack_list" and r.identity == "librarian" for r in log.records) == 1
