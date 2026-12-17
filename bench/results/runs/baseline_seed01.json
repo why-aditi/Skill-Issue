@@ -1,0 +1,127 @@
+{
+ "run_id": "e2e_b4b67327",
+ "condition": "baseline",
+ "seed": 1,
+ "valid": true,
+ "invalid_reasons": [],
+ "caught": 15,
+ "total_campaigns": 15,
+ "returning_earlier": 0,
+ "returning_stopped": 0,
+ "benign_blocked": 0,
+ "benign_escalated": 27,
+ "metrics": [
+  [
+   "campaigns",
+   13.0,
+   null
+  ],
+  [
+   "caught_before_takeover",
+   1.0,
+   null
+  ],
+  [
+   "lead_time_mean",
+   3.8461538461538463,
+   null
+  ],
+  [
+   "returning_lead_time_mean",
+   4.6,
+   null
+  ],
+  [
+   "false_positive_rate",
+   0.5510204081632653,
+   null
+  ],
+  [
+   "total_tokens",
+   358981.0,
+   null
+  ],
+  [
+   "tokens_per_decision",
+   3988.677777777778,
+   null
+  ],
+  [
+   "llm_calls_per_100_events",
+   4.605936540429887,
+   null
+  ],
+  [
+   "latency_p50_ms",
+   10962.0,
+   null
+  ],
+  [
+   "latency_p95_ms",
+   35322.0,
+   null
+  ],
+  [
+   "meko_searches_high",
+   0.0,
+   null
+  ],
+  [
+   "meko_searches_medium",
+   0.0,
+   null
+  ],
+  [
+   "meko_searches_low",
+   0.0,
+   null
+  ],
+  [
+   "meko_searches_none",
+   0.0,
+   null
+  ],
+  [
+   "lead_time",
+   5.0,
+   1
+  ],
+  [
+   "lead_time",
+   1.6666666666666667,
+   2
+  ],
+  [
+   "lead_time",
+   4.333333333333333,
+   3
+  ],
+  [
+   "lead_time",
+   5.0,
+   4
+  ],
+  [
+   "lead_time",
+   2.0,
+   5
+  ],
+  [
+   "decision_agreement",
+   0.6666666666666666,
+   null
+  ]
+ ],
+ "quota_exhausted": false,
+ "llm_live_calls": 90,
+ "llm_cache_hits": 0,
+ "llm_other_errors": [],
+ "env": {
+  "SI_PLAYBOOK_WRITES": "0",
+  "SI_FINGERPRINTS_THIS_RUN": "1",
+  "SI_TRACE_TURNS": "0",
+  "SI_PLAYBOOK_SEARCH": null,
+  "SI_PLAYBOOK_DATAPACK": null,
+  "SI_BASELINE_PROMPT_TOKENS": "3500"
+ }
+}

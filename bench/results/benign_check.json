@@ -1,0 +1,38 @@
+{
+ "condition": "meko",
+ "seeds": [
+  1,
+  2,
+  3,
+  4,
+  5
+ ],
+ "unpaired": [],
+ "per_seed": {
+  "1": {
+   "meko": 28,
+   "baseline": 27
+  },
+  "2": {
+   "meko": 24,
+   "baseline": 24
+  },
+  "3": {
+   "meko": 29,
+   "baseline": 25
+  },
+  "4": {
+   "meko": 29,
+   "baseline": 19
+  },
+  "5": {
+   "meko": 29,
+   "baseline": 24
+  }
+ },
+ "mean": 27.8,
+ "baseline_mean": 23.8,
+ "diff_mean": 4,
+ "diff_std": 3.9370039370059056,
+ "passed": false
+}
