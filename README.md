@@ -166,7 +166,7 @@ Benign step-ups are compared over seeds, not per run. The Case Analyst decides b
 | Attack campaigns caught before takeover | 98.5% ± 3.4 (64 of 65) | **100% ± 0 (65 of 65)** |
 | Returning attackers stopped by memory (headline) | 0 of 5, every seed | **3 of 5, every seed** |
 | Benign accounts blocked | 0 | 0 |
-| Benign accounts stepped up or blocked (of 247) | **23.8 ± 2.9** | 27.8 ± 2.2 |
+| Benign accounts stepped up or blocked (of 244–251 a seed) | **23.8 ± 2.9** | 27.8 ± 2.2 |
 | False positive rate (benign accounts with a case) | **0.48 ± 0.06** | 0.56 ± 0.05 |
 | Decision agreement with ground truth | 0.71 ± 0.04 | 0.69 ± 0.03 |
 | Lead time (events before takeover) | 3.82 ± 0.07 | 3.85 ± 0 |
@@ -177,9 +177,9 @@ Benign step-ups are compared over seeds, not per run. The Case Analyst decides b
 
 **Benign-friction check: FAIL.** Meko stepped up 4.0 more benign accounts a seed than the baseline (sd 3.9 over the 5 pairs; per seed 28/27, 24/24, 29/25, 29/19, 29/24). The check was fixed before the benchmark and is reported as it came out.
 
-Where the gap comes from, worked out after seeing the results: two of the benign accounts are the travel decoys dc_01 and dc_02, users logging in from their own device in a new country. Meko stepped both up in every seed ("new country/ASN at unusual hour"); the baseline let them through in 9 of 10 runs. Without those two accounts, Meko averages 25.8 and the baseline 23.6, so the decoys account for about half of the gap. The rest are borderline benign cases decided differently from run to run, mostly seed 4 (12 accounts stepped up by Meko only, 4 by the baseline only).
+Where the gap comes from, worked out after seeing the results: two of the benign accounts are the travel decoys dc_01 and dc_02, users logging in from their own device in a new country. Meko stepped both up in every seed ("new country/ASN at unusual hour"); the baseline let them through in 9 of the 10 decoy cases (5 runs, 2 decoys each). Without those two accounts, Meko averages 25.8 and the baseline 23.6, so the decoys account for about half of the gap. The rest are borderline benign cases decided differently from run to run, mostly seed 4 (12 accounts stepped up by Meko only, 4 by the baseline only).
 
-The same two decoys are the only campaigns Meko missed: counting them, Meko caught 13 of 15 in every seed (65 of 75) and the baseline 74 of 75. The baseline's one missed attack is the fraud-ring return fr_01r on seed 4, allowed at confidence 0.72 about 20 minutes before its takeover; Meko stepped that login up in every seed.
+The same two decoys are the only campaigns Meko missed: counting them, Meko caught 13 of 15 in every seed (65 of 75) and the baseline 73 of 75: one decoy stepped up (dc_02, seed 2) and one missed attack. That attack is the fraud-ring return fr_01r on seed 4, allowed at confidence 0.72 about 20 minutes before its takeover; Meko stepped that login up in every seed.
 
 **Returning attackers.** Meko blocked cs_01r, cs_02r and ls_01r on a fingerprint learned earlier in the same run, in all 5 seeds. fr_01r and ss_01r were stepped up before their takeover but not blocked. ss_01r can't be stopped by memory on this data ([methodology](docs/methodology.md#known-limits)). fr_01r was blocked in the Dec 8 gate run but not in any benchmark seed.
 
