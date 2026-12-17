@@ -169,6 +169,7 @@ Benign step-ups are compared over seeds, not per run. The Case Analyst decides b
 | Benign accounts stepped up or blocked (of 244–251 a seed) | **23.8 ± 2.9** | 27.8 ± 2.2 |
 | False positive rate (benign accounts with a case) | **0.48 ± 0.06** | 0.56 ± 0.05 |
 | Decision agreement with ground truth | 0.71 ± 0.04 | 0.69 ± 0.03 |
+| Explanation quality, judged by Qwen (1–5, 30 decisions each) | 4.82 ± 0.23 | 4.79 ± 0.22 |
 | Lead time (events before takeover) | 3.82 ± 0.07 | 3.85 ± 0 |
 | Total tokens per run | 361.9K ± 4.5K | **220.5K ± 4.7K** (−39%) |
 | Tokens per decision | 3,968 ± 12 | **2,391 ± 29** (−40%) |
@@ -187,7 +188,7 @@ The same two decoys are the only campaigns Meko missed: counting them, Meko caug
 - Meko's prompts are smaller, so its decisions are faster. Part of the baseline's latency is Groq's free-tier per-minute limit: its logs show 216–221 provider retries per run.
 - Meko made about 60 `context_search` calls a seed: 6 had a medium match and the rest no match. The returning-attacker blocks come from fingerprints, which the Case Analyst lists with `memory_get_all` and matches locally, not from search.
 - Some Meko retrievals timed out (1 in each of seeds 1–4, 3 in seed 5). The Case Analyst then decided without that context, flagged in its prompt; every one of those cases was still stepped up. Seeds 1–2's were `context_search` connection timeouts on the first case. In seeds 3–5 the first-case timeout matches a cold Meko client inside the 8 s search deadline (reproduced live, fixed after the benchmark in #29); seed 5's other two were single slow Meko Cloud calls.
-- Explanation quality judged by Qwen is not implemented, so it is not reported.
+- Explanation quality is about the same in both conditions and near the top of the scale, so it doesn't separate them. Qwen (`qwen/qwen3.8-27b`, a different family from the decider) scored 30 sampled decisions per condition on 4 criteria without seeing ground truth (`bench/judge.py`; scores in `bench/results/judge_*.csv`). Baseline / Meko: correct against the evidence 4.93 / 5.00, cites evidence 4.47 / 4.50, plain English 5.00 / 5.00, actionable 4.87 / 4.67. Only one decision was marked down for accuracy: a baseline STEP_UP (3 of 5) that said "multiple failed logins" where there were 2.
 
 Reproduce:
 
@@ -199,7 +200,21 @@ uv run python -m bench.run_e2e --gate --with-baseline   # Phase 2 go/no-go: base
 
 ## Explain-a-decision study
 
-_Pending Phase 4._ Three people who have never seen the app will each explain one decision from the "Why?" view. Each must get it right in under 2 minutes; times and notes will be recorded here.
+_Pending: needs three people who have never seen the app._ Each explains one decision from the "Why?" view and must get it right in under 2 minutes.
+
+**Protocol.** Open `/cases/<id>` for the person's case on a local stack loaded with Meko seed 5 (run `e2e_8a826c26`; a new `bench.run` reloads the data and removes it). Say only: "This is a fraud system's decision about one account. Tell me what it decided and why." Start the timer when the page is on screen and stop it when they finish. It counts as right if they give the action and the reason in the key below in their own words. Don't help; note where they got stuck.
+
+| Case | Decision | Right if they say |
+|---|---|---|
+| `c_e2e_8a826c26_041` (cs_01r, returning attacker) | BLOCK, 0.95 | blocked; the login matches a known attacker's fingerprint (new device, headless browser) |
+| `c_e2e_8a826c26_047` (fr_01r, fraud-ring return) | STEP_UP, 0.86 | asked for extra verification; new device, network and browser from a high-risk country, resembling an attacker pattern that isn't confirmed yet |
+| `c_e2e_8a826c26_042` (dc_01, benign traveller) | STEP_UP, 0.55 | asked for extra verification; new country at an unusual hour, though the device is familiar and nothing risky followed |
+
+| Person | Case | Time | Right? | Notes |
+|---|---|---|---|---|
+| 1 | 041 | | | |
+| 2 | 047 | | | |
+| 3 | 042 | | | |
 
 ## Run it locally
 

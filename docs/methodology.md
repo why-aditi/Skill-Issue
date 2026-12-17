@@ -68,7 +68,7 @@ Escalation means a decision of STEP_UP or BLOCK.
 | Returning-attacker lead time | Lead time over the 5 returning campaigns. Reported, not gated: it cannot improve on an original caught at its first event |
 | False positive rate | Benign accounts that were escalated (STEP_UP or BLOCK), divided by benign accounts with any case. An account is benign if it has no attack event. Still reported with step-ups counted, even though the gates only limit blocks |
 | Benign accounts blocked; benign accounts stepped up or blocked | Counts over all benign accounts (244–251 a seed on seeds 1–5), Meko and baseline side by side |
-| Decision quality | Agreement with ground truth, plus a 1–5 explanation score from Qwen (`qwen/qwen3.8-27b` on Groq, called without fallback) on a fixed rubric over 30 sampled decisions per condition. The judge is a different model family from the decider. *(Not implemented yet.)* |
+| Decision quality | Agreement with ground truth, plus a 1–5 explanation score from Qwen (`qwen/qwen3.8-27b` on Groq, called without fallback) on a fixed rubric over 30 sampled decisions per condition. The judge is a different model family from the decider. `bench/judge.py`, sample seed 0; results: baseline 4.82 ± 0.23, Meko 4.79 ± 0.22 |
 | Tokens per decision; total tokens; LLM calls per 100 events | From `llm_calls`, every agent of the run. Meko's totals include the Librarian's Qwen drafting (about 19K of about 196K tokens and 28 of 119 calls on Meko seed 1), so "fewer tokens" is measured against everything Meko spends |
 | Latency p50 / p95 per decision | From `decisions` |
 | Meko searches by match band | From `meko_calls`: high ≥ 0.75, medium 0.50–0.75, low < 0.50, none |
