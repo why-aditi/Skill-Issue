@@ -7,6 +7,13 @@ import { API_URL, post, simTime, useApi, useReveal, withReveal } from "@/lib/api
 import type { CaseDetail, CaseTrace, EvidenceBullet } from "@/lib/types";
 import { ActionBadge, Async, Badge, Button, Card, Empty, ErrorBox, actionTone } from "@/components/ui";
 
+// Plain-English meaning of each action and the page's terms: first-time readers had to guess them (Dec 2026 pilot).
+const ACTION_MEANING: Record<string, string> = {
+  ALLOW: "ALLOW: let the activity through.",
+  STEP_UP: "STEP_UP: ask the account owner for extra verification, such as a one-time code, before going on.",
+  BLOCK: "BLOCK: stop the activity and lock the account until it is checked.",
+};
+
 const fpText = (f: Record<string, unknown>) => (typeof f.text === "string" ? f.text : JSON.stringify(f));
 
 function sourceHref(b: EvidenceBullet) {
@@ -26,6 +33,10 @@ function WhyPanel({ t }: { t: CaseTrace }) {
     <div data-testid="why-panel" className="space-y-4">
       {t.llm_error && <ErrorBox error="The analyst LLM call failed; this trace is partial." />}
       <p data-testid="verdict-sentence" className="text-lg font-medium leading-snug">{t.verdict_sentence}</p>
+      <p data-testid="terms" className="text-xs text-dim">
+        Terms: ASN = the network (internet provider) a login came from. fp_… = a device ID; fp_cs_… and similar = an
+        attacker fingerprint learned from earlier confirmed cases. ua_family = browser and operating system.
+      </p>
       <div>
         <h3 className="mb-1 text-xs uppercase tracking-wider text-dim">Evidence</h3>
         <ol data-testid="evidence" className="list-decimal space-y-1.5 pl-5">
@@ -107,6 +118,12 @@ export default function CasePage() {
             {c.takeover_lead_events !== null && (
               <p data-testid="lead" className="mt-3 text-lg font-semibold text-good">Caught {c.takeover_lead_events} steps before takeover</p>
             )}
+            {(c.decision?.action ?? c.action) && (
+              <p data-testid="action-meaning" className="mt-2 text-sm">
+                {ACTION_MEANING[(c.decision?.action ?? c.action) as string]} Risk = how suspicious the account&apos;s
+                activity scored (0–1); confidence = how sure the analyst is of this decision.
+              </p>
+            )}
             {actErr && <div className="mt-3"><ErrorBox error={actErr} /></div>}
           </section>
 
@@ -131,6 +148,8 @@ export default function CasePage() {
               </Card>
               <Card title={`Signals (${c.signals.length})`}>
                 {c.signals.length === 0 ? <Empty>No signals ≥ 0.4.</Empty> : (
+                  <>
+                  <p className="mb-1 text-xs text-dim">Up to the decision. Score + fingerprint boost = final, capped at 1.00.</p>
                   <ul className="space-y-1 font-mono text-xs">
                     {c.signals.map((s) => (
                       <li key={`${s.event_id}-${s.agent}`} id={`sig-${s.event_id}`} className="flex justify-between gap-2 rounded px-1 target:ring-2 target:ring-accent">
@@ -139,6 +158,7 @@ export default function CasePage() {
                       </li>
                     ))}
                   </ul>
+                  </>
                 )}
               </Card>
             </div>

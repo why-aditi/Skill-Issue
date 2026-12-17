@@ -85,6 +85,24 @@ def seed(s: Session) -> None:
                 features={"new_device": True},
                 matched_pattern_ids=[],
             ),
+            db.ScoreRow(  # same reasons as ev_1's: one evidence bullet, not two
+                event_id="ev_2",
+                agent="login_sentinel",
+                run_id="r_fix",
+                base_score=0.6,
+                final_score=0.6,
+                features={"reasons": ["new ASN"]},
+                matched_pattern_ids=[],
+            ),
+            db.ScoreRow(  # after c_1's decision (at(2)): not evidence for it
+                event_id="ev_3",
+                agent="transaction",
+                run_id="r_fix",
+                base_score=0.9,
+                final_score=0.9,
+                features={"reasons": ["new payee"]},
+                matched_pattern_ids=[],
+            ),
             db.ScoreRow(
                 event_id="ev_4",
                 agent="login_sentinel",
@@ -227,7 +245,7 @@ def test_case_detail(client: TestClient) -> None:
     d = CaseDetail.model_validate(client.get("/cases/c_1").json())
     assert [e.event_id for e in d.events] == ["ev_1", "ev_2"]
     assert all(e.truth is None for e in d.events) and d.takeover_lead_events is None
-    assert [s.event_id for s in d.signals] == ["ev_1", "ev_2"]
+    assert [s.event_id for s in d.signals] == ["ev_1", "ev_2", "ev_2"]  # none after the decision
     assert [p.pattern_id for p in d.matched_patterns] == ["p_1"] and d.matched_patterns[0].used_by_agents == 1
     assert d.decision and d.decision.action == "STEP_UP" and d.profile and d.profile.home_country == "IN"
     r = CaseDetail.model_validate(client.get("/cases/c_1", params={"reveal": 1}).json())
@@ -239,6 +257,10 @@ def test_trace_and_artifact(client: TestClient) -> None:
     t = CaseTrace.model_validate(client.get("/cases/c_1/trace").json())
     assert t.verdict_sentence.startswith("STEP_UP") and len(t.evidence) == 2
     assert t.evidence[0].source_kind == "fingerprint" and t.cost["tokens"] == 1000
+    # time order, no post-decision signal (ev_3), no repeat of ev_1's reasons
+    assert [b.text.split()[0] + " " + b.text.split()[2] for b in t.evidence] == [
+        "login_sentinel ev_1", "device ev_2"]
+    assert "3 risk signal(s)" in t.verdict_sentence
     open_trace = CaseTrace.model_validate(client.get("/cases/c_2/trace").json())
     assert "no decision" in open_trace.verdict_sentence
     a = client.get("/cases/c_1/artifact")
