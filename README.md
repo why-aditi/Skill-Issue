@@ -10,7 +10,7 @@ Built for **ContextCon** (Meko by YugabyteDB × HackerEarth). It targets theme 0
 ![Python 3.12](https://img.shields.io/badge/python-3.12-blue)
 ![Next.js 15](https://img.shields.io/badge/next.js-15-black)
 
-> **Status (Dec 8, 2026): Phase 2 gate passed, 4 of 5 returning attackers stopped by memory.** The agents, the Meko client and the LLM router run end to end on Meko Cloud, and the Phase 2 go/no-go gate passes (see [Benchmark](#benchmark)). The 5 + 5 seed benchmark (baseline days and Meko days on Groq's free tier, done by Dec 17; Meko seed 1 is rerun with the account-activity line added after it, see [methodology](docs/methodology.md#meko-account-activity-line)), the demo link and the video come next. No number in this README is a placeholder dressed up as a result.
+> **Status (Dec 17, 2026): 5 + 5 seed benchmark done.** With Meko, every attack was caught before takeover (65 of 65) and 3 of 5 returning attackers were blocked by memory in every seed (baseline: 0), with 39% fewer tokens. Meko also stepped up more benign accounts than the baseline (27.8 vs 23.8 a seed), so the benign-friction check **fails**; see [Benchmark results](#benchmark-results). The demo link and the video come next. No number in this README is a placeholder dressed up as a result.
 
 ---
 
@@ -131,7 +131,7 @@ We run the same 6 agents on the same events **with and without Meko**, 5 seeds e
 | Cross-agent learning | none | promoted fingerprints via `si-patterns` |
 | Pattern boost | off | on |
 
-Every decision, in both conditions, comes from the same model, Groq `openai/gpt-oss-120b` at temperature 0. The Librarian (Meko condition only) drafts fingerprint text with Groq `qwen/qwen3.8-27b`; its tokens count in Meko's totals. A run where any agent's answer came from another model, or fell back, is invalid and is rerun. Benchmark runs use local Meko.
+Every decision, in both conditions, comes from the same model, Groq `openai/gpt-oss-120b` at temperature 0. The Librarian (Meko condition only) drafts fingerprint text with Groq `qwen/qwen3.8-27b`; its tokens count in Meko's totals. A run where any agent's answer came from another model, or fell back, is invalid and is rerun. Benchmark runs use Meko Cloud.
 
 **Metrics**
 - Caught before takeover.
@@ -157,7 +157,37 @@ The one returning attacker not stopped is the SIM swap (ss_01r). It takes over t
 
 Benign step-ups are compared over seeds, not per run. The Case Analyst decides borderline benign cases differently from run to run: runs `e2e_b7053068` and `e2e_97e8a597` opened the same benign cases and stepped up 21 and 28 accounts. So the binding check is the mean over the seeds with Meko against the mean over the same seeds without it (5, or more if days allow) (`bench/run.py`, `benign_check.json`).
 
-**Benchmark results:** _pending Phase 5 (Dec 18–24)._ They will be reported as mean ± std across the seeds where both runs completed (5, or more if days allow), from `bench/results/summary.csv`, which the Results screen also reads.
+### Benchmark results
+
+5 seeds per condition, Dec 9–17, 2026, every run valid. Mean ± std over seeds 1–5, paired by seed, from [`bench/results/summary.csv`](bench/results/summary.csv); per-run records and every Case Analyst prompt and answer are in [`bench/results/runs/`](bench/results/runs/).
+
+| Metric | Baseline | Meko |
+|---|---|---|
+| Attack campaigns caught before takeover | 98.5% ± 3.4 (64 of 65) | **100% ± 0 (65 of 65)** |
+| Returning attackers stopped by memory (headline) | 0 of 5, every seed | **3 of 5, every seed** |
+| Benign accounts blocked | 0 | 0 |
+| Benign accounts stepped up or blocked (of 247) | **23.8 ± 2.9** | 27.8 ± 2.2 |
+| False positive rate (benign accounts with a case) | **0.48 ± 0.06** | 0.56 ± 0.05 |
+| Decision agreement with ground truth | 0.71 ± 0.04 | 0.69 ± 0.03 |
+| Lead time (events before takeover) | 3.82 ± 0.07 | 3.85 ± 0 |
+| Total tokens per run | 361.9K ± 4.5K | **220.5K ± 4.7K** (−39%) |
+| Tokens per decision | 3,968 ± 12 | **2,391 ± 29** (−40%) |
+| LLM calls per 100 events | **4.67** | 6.15 (includes the Librarian's Qwen calls) |
+| Decision latency p50 / p95 | 11.1 s / 35.0 s | **6.4 s / 9.5 s** |
+
+**Benign-friction check: FAIL.** Meko stepped up 4.0 more benign accounts a seed than the baseline (sd 3.9 over the 5 pairs; per seed 28/27, 24/24, 29/25, 29/19, 29/24). The check was fixed before the benchmark and is reported as it came out.
+
+Where the gap comes from, worked out after seeing the results: two of the benign accounts are the travel decoys dc_01 and dc_02, users logging in from their own device in a new country. Meko stepped both up in every seed ("new country/ASN at unusual hour"); the baseline let them through in 9 of 10 runs. Without those two accounts, Meko averages 25.8 and the baseline 23.6, so the decoys account for about half of the gap. The rest are borderline benign cases decided differently from run to run, mostly seed 4 (12 accounts stepped up by Meko only, 4 by the baseline only).
+
+The same two decoys are the only campaigns Meko missed: counting them, Meko caught 13 of 15 in every seed (65 of 75) and the baseline 74 of 75. The baseline's one missed attack is the fraud-ring return fr_01r on seed 4, allowed at confidence 0.72 about 20 minutes before its takeover; Meko stepped that login up in every seed.
+
+**Returning attackers.** Meko blocked cs_01r, cs_02r and ls_01r on a fingerprint learned earlier in the same run, in all 5 seeds. fr_01r and ss_01r were stepped up before their takeover but not blocked. ss_01r can't be stopped by memory on this data ([methodology](docs/methodology.md#known-limits)). fr_01r was blocked in the Dec 8 gate run but not in any benchmark seed.
+
+**Other notes**
+- Meko's prompts are smaller, so its decisions are faster. Part of the baseline's latency is Groq's free-tier per-minute limit: its logs show 216–221 provider retries per run.
+- Meko made about 60 `context_search` calls a seed: 6 had a medium match and the rest no match. The returning-attacker blocks come from fingerprints, which the Case Analyst lists with `memory_get_all` and matches locally, not from search.
+- Some Meko retrievals timed out (1 in each of seeds 1–4, 3 in seed 5). The Case Analyst then decided without that context, flagged in its prompt; every one of those cases was still stepped up. Seeds 1–2's were `context_search` connection timeouts on the first case. In seeds 3–5 the first-case timeout matches a cold Meko client inside the 8 s search deadline (reproduced live, fixed after the benchmark in #29); seed 5's other two were single slow Meko Cloud calls.
+- Explanation quality judged by Qwen is not implemented, so it is not reported.
 
 Reproduce:
 
@@ -242,6 +272,7 @@ docs/     architecture.md, methodology.md, build spec and phases
 - **Synthetic data.** The data is synthesized logins plus synthetic device, transaction and support layers, with 15 planted campaigns. That is good for a controlled comparison, but it is not proof of production performance.
 - **Small scale.** There are only 5 returning attackers, so the headline number has wide error bars.
 - **Run-to-run noise.** Borderline benign decisions change between runs of the same seed (21 and 28 step-ups in two runs), so friction is judged on means over seeds.
+- **Meko adds friction for travellers.** Meko stepped up benign users on their own device in a new country in every seed, and stepped up more benign accounts than the baseline overall (27.8 vs 23.8), so the benign-friction check fails.
 - **SIM swaps can't be stopped by memory.** A SIM-swap takeover happens on a support call, which has no infrastructure for a fingerprint to match. The system steps it up at the phone change instead.
 - **Free tiers.** Groq's free tier allows about 200K tokens per key per day, so the benchmark runs 5 seeds per condition rather than 10, with a baseline seed on a day of its own and two Meko seeds per Meko day. It also rejected the uncapped baseline's largest prompts (23 of 91 baseline decisions fell back to STEP_UP in the gate run), so the baseline is capped at 3,500 tokens in the benchmark: at Meko's 6,000 a baseline seed needs about 590K tokens, more than a day's 400K. Meko's prompts average about 1.7K tokens. Meko Cloud's free tier caps conversation writes, searches and saved test prompts.
 - **One decision model.** Every decision uses gpt-oss-120b on Groq's free tier; only the Librarian's fingerprint drafts use Qwen.
