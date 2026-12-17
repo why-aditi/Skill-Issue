@@ -40,6 +40,8 @@ test("Case screen: verdict, 3 evidence bullets, Why panel, lead", async ({ page 
   await page.goto("/cases/case_1");
   await expect(page.getByTestId("verdict-card")).toContainText("STEP_UP");
   await expect(page.getByTestId("lead")).toHaveText("Caught 4 steps before takeover");
+  await expect(page.getByTestId("action-meaning")).toContainText("extra verification");
+  await expect(page.getByTestId("terms")).toContainText("ASN = the network");
   await expect(page.getByTestId("verdict-sentence")).toContainText("same attacker as 3 confirmed takeovers");
   await expect(page.getByTestId("evidence").locator("li")).toHaveCount(3);
   await expect(page.getByTestId("cost-line")).toContainText("2,020 tokens · 2 Meko searches · 2100 ms latency");

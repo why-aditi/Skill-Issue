@@ -299,17 +299,18 @@ def _summary(s: Session, c: Case) -> CaseSummary:
     )
 
 
-def _signals(s: Session, c: Case) -> list[ScoreRow]:
-    return list(
-        s.scalars(
-            select(ScoreRow)
-            .join(EventRow, EventRow.event_id == ScoreRow.event_id)
-            .where(
-                ScoreRow.run_id == c.run_id, EventRow.user_id == c.user_id, ScoreRow.final_score >= SIGNAL_MIN
-            )
-            .order_by(EventRow.ts, ScoreRow.id)
-        )
+def _signals(s: Session, c: Case, d: Decision | None) -> list[ScoreRow]:
+    """The account's signals in the run, oldest first, up to the decision: later events (a payment after
+    a step-up) were not evidence for it, though the Why view used to list them as if they were."""
+    q = (
+        select(ScoreRow)
+        .join(EventRow, EventRow.event_id == ScoreRow.event_id)
+        .where(ScoreRow.run_id == c.run_id, EventRow.user_id == c.user_id, ScoreRow.final_score >= SIGNAL_MIN)
+        .order_by(EventRow.ts, ScoreRow.id)
     )
+    if d is not None:
+        q = q.where(EventRow.ts <= d.decided_at)
+    return list(s.scalars(q))
 
 
 def _pattern_out(s: Session, p: Pattern) -> PatternOut:
@@ -348,7 +349,7 @@ def _detail(s: Session, case_id: str, reveal: bool) -> CaseDetail:
     events = [
         EventOut(**e.model_dump(exclude=None if reveal else {"truth"})) for e in map(row_to_event, rows)
     ]
-    signals = _signals(s, c)
+    signals = _signals(s, c, d)
     pids = sorted({p for sc in signals for p in sc.matched_pattern_ids or []})
     user = s.get(User, c.user_id)
     return CaseDetail(
@@ -389,7 +390,15 @@ def _reasons(features: dict[str, Any]) -> str:
 
 def _fallback_trace(c: Case, d: Decision | None, signals: list[ScoreRow]) -> CaseTrace:
     """Deterministic plain-English trace from Postgres rows (used until the Meko conversation hook exists)."""
-    top = sorted(signals, key=lambda x: x.final_score, reverse=True)[:3]
+    # The 3 strongest signals with distinct reasons, shown oldest first (`signals` is in time order).
+    seen: set[tuple[str, str]] = set()
+    picked: list[int] = []
+    for i in sorted(range(len(signals)), key=lambda i: -signals[i].final_score):
+        key = (signals[i].agent, _reasons(signals[i].features))
+        if key not in seen and len(picked) < 3:
+            seen.add(key)
+            picked.append(i)
+    top = [signals[i] for i in sorted(picked)]
     pattern_ids = sorted({p for sc in signals for p in sc.matched_pattern_ids or []})
     agents = ", ".join(sorted({sc.agent for sc in signals})) or "no agent"
     if d:
@@ -441,7 +450,7 @@ def get_trace(case_id: str, s: DB) -> CaseTrace:
     c = _get(s, Case, case_id)
     d = _latest_decision(s, case_id)
     return hooks.meko_trace(case_id, d.meko_conversation_id if d else None) or _fallback_trace(
-        c, d, _signals(s, c)
+        c, d, _signals(s, c, d)
     )
 
 

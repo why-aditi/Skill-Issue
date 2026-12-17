@@ -186,7 +186,8 @@ def postgres_trace(case_id: str) -> CaseTrace | None:
             c = s.get(Case, case_id)
             if c is None:
                 return None
-            return api_main._fallback_trace(c, api_main._latest_decision(s, case_id), api_main._signals(s, c))
+            d = api_main._latest_decision(s, case_id)
+            return api_main._fallback_trace(c, d, api_main._signals(s, c, d))
     except Exception as exc:  # noqa: BLE001 - no DB -> the API falls back on its own
         log.info("postgres trace for %s unavailable: %s", case_id, exc)
         return None

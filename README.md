@@ -204,12 +204,12 @@ _Pending: needs three people who have never seen the app._ Each explains one dec
 
 **Protocol.** Open `/cases/<id>` for the person's case on a local stack loaded with Meko seed 5 (run `e2e_8a826c26`; a new `bench.run` reloads the data and removes it). Say only: "This is a fraud system's decision about one account. Tell me what it decided and why." Start the timer when the page is on screen and stop it when they finish. It counts as right if they give the action and the reason in the key below in their own words. Don't help; note where they got stuck.
 
-The keys only use what the page shows. For benchmark cases the Why panel is built from Postgres (`postgres_fallback`, since benchmark runs don't record the analyst's conversation turns), so its verdict sentence and "what would change its mind" are templates; the reasons are in the evidence lines, the matched fingerprints and the timeline.
+The keys only use what the page shows. For benchmark cases the Why panel is built from Postgres (`postgres_fallback`, since benchmark runs don't record the analyst's conversation turns), so its verdict sentence and "what would change its mind" are templates; the reasons are in the evidence lines, the matched fingerprints and the timeline. The page shows only signals up to the decision, so what happened after it (such as 047's later payment to a new payee) is not part of the answer.
 
 | Case | Decision | Right if they say |
 |---|---|---|
 | `c_e2e_8a826c26_041` (cs_01r, returning attacker) | BLOCK, 0.95 | blocked; a failed 2 a.m. login from a new network in the Netherlands, on a new device with a headless browser, matches a known attacker's fingerprint |
-| `c_e2e_8a826c26_047` (fr_01r, fraud-ring return) | STEP_UP, 0.86 | asked for extra verification; a login from a new network and device in Romania, then a payment of about 725 to a new payee (average about 80) |
+| `c_e2e_8a826c26_047` (fr_01r, fraud-ring return) | STEP_UP, 0.86 | asked for extra verification; a login from a new network and a new phone in Romania, after a login the day before from another new network at an unusual hour |
 | `c_e2e_8a826c26_042` (dc_01, benign traveller) | STEP_UP, 0.55 | asked for extra verification; logins from a new network in Spain, one at an unusual hour (2 a.m.), with no attacker fingerprint |
 
 | Person | Case | Time | Right? | Notes |
