@@ -4,7 +4,7 @@ import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
 import { api, post, simTime, useReveal, withReveal, API_URL } from "@/lib/api";
 import type { AgentName, CaseSummary, EventOut, EventType, RunCreate, RunMode, RunStatus, SseName, SsePayloads } from "@/lib/types";
-import { ActionBadge, Badge, Button, Card, Empty, ErrorBox } from "@/components/ui";
+import { ACTION_WORDS, ActionBadge, Badge, Button, Card, Empty, ErrorBox, PageHeader, actionTone } from "@/components/ui";
 
 const LANES: EventType[] = ["login", "device", "txn", "support"];
 const LANE_LABEL: Record<EventType, string> = { login: "Login", device: "Device", txn: "Transaction", support: "Support" };
@@ -131,114 +131,136 @@ export default function LiveHive() {
     return () => clearInterval(t);
   }, [runId, runState]);
 
+  const field = "rounded-md border border-line bg-bg px-2.5 py-1.5 text-sm text-fg";
   return (
-    <div className="space-y-4">
-      <div className="grid grid-cols-[minmax(0,1fr)_auto] gap-4">
-        <Card title="Run control">
-          <div className="flex flex-wrap items-end gap-3 text-sm">
-            <label className="flex flex-col gap-1 text-xs text-dim">
-              Mode
-              <select value={form.mode} onChange={(e) => setForm({ ...form, mode: e.target.value as RunMode })} className="rounded border border-line bg-bg px-2 py-1.5 text-sm text-fg">
-                <option value="meko">meko</option>
-                <option value="baseline">baseline</option>
-              </select>
-            </label>
-            <label className="flex flex-col gap-1 text-xs text-dim">
-              Seed
-              <input type="number" value={form.seed} onChange={(e) => setForm({ ...form, seed: Number(e.target.value) })} className="w-24 rounded border border-line bg-bg px-2 py-1.5 text-sm text-fg" />
-            </label>
-            <label className="flex flex-col gap-1 text-xs text-dim">
-              Speed ×
-              <input type="number" min={1} max={500} value={form.speed} onChange={(e) => setForm({ ...form, speed: Number(e.target.value) })} className="w-24 rounded border border-line bg-bg px-2 py-1.5 text-sm text-fg" />
-            </label>
-            <label className="flex items-center gap-2 pb-2 text-xs text-dim">
-              <input type="checkbox" checked={form.demo} onChange={(e) => setForm({ ...form, demo: e.target.checked })} /> demo mode
-            </label>
+    <div className="space-y-6">
+      <PageHeader
+        title="Live Hive"
+        lede="Simulated bank activity streams in below. Each check scores the events in its lane; when an account looks risky, a case opens on the right."
+        actions={
+          <div className="text-right">
+            <div data-testid="day-counter" className="font-serif text-3xl font-semibold text-fg">
+              {clock.day ? `Day ${clock.day}` : "Day —"}
+            </div>
+            <div className="text-xs text-dim">{clock.ts ? `Simulated time ${simTime(clock.ts).slice(11)}` : "Not started"}</div>
+          </div>
+        }
+      />
+
+      <Card>
+        <div className="flex flex-wrap items-end gap-3 text-sm">
+          <label className="flex flex-col gap-1 text-xs text-dim">
+            Mode
+            <select value={form.mode} onChange={(e) => setForm({ ...form, mode: e.target.value as RunMode })} className={field}>
+              <option value="meko">meko</option>
+              <option value="baseline">baseline</option>
+            </select>
+          </label>
+          <label className="flex flex-col gap-1 text-xs text-dim">
+            Seed
+            <input type="number" value={form.seed} onChange={(e) => setForm({ ...form, seed: Number(e.target.value) })} className={`w-24 ${field}`} />
+          </label>
+          <label className="flex flex-col gap-1 text-xs text-dim">
+            Speed ×
+            <input type="number" min={1} max={500} value={form.speed} onChange={(e) => setForm({ ...form, speed: Number(e.target.value) })} className={`w-24 ${field}`} />
+          </label>
+          <label className="flex items-center gap-2 pb-2 text-xs text-dim">
+            <input type="checkbox" checked={form.demo} onChange={(e) => setForm({ ...form, demo: e.target.checked })} /> Demo mode
+          </label>
+          <div className="flex flex-wrap gap-2">
             <Button onClick={start} disabled={active}>
               {runState === "running" ? "Running…" : "Start run"}
             </Button>
             <Button variant="ghost" onClick={() => control("pause")} disabled={runState !== "running"}>Pause</Button>
             <Button variant="ghost" onClick={() => control("resume")} disabled={runState !== "paused"}>Resume</Button>
             <Button variant="bad" onClick={() => control("stop")} disabled={!active}>Stop</Button>
-            {run && (
-              <span className="pb-1.5 font-mono text-xs text-dim">
-                {run.run_id} · {run.mode} · seed {run.seed} · {run.state} · {Math.round(run.progress * 100)}% · stream {stream}
-              </span>
-            )}
           </div>
-          {error && <div className="mt-3"><ErrorBox error={error} onRetry={start} /></div>}
-        </Card>
-        <Card title="Simulated clock" className="min-w-56">
-          <div data-testid="day-counter" className="font-mono text-3xl font-bold text-accent">
-            {clock.day ? `Day ${clock.day}` : "Day —"}
+          {run && (
+            <span className="ml-auto pb-1.5 font-mono text-xs text-dim">
+              {run.run_id} · {run.mode} · seed {run.seed} · {run.state} · {Math.round(run.progress * 100)}% · stream {stream}
+            </span>
+          )}
+        </div>
+        {run && (
+          <div className="mt-4 h-1 overflow-hidden rounded-full bg-line" aria-hidden>
+            <div className="h-full rounded-full bg-accent transition-[width] duration-700" style={{ width: `${Math.round(run.progress * 100)}%` }} />
           </div>
-          <div className="font-mono text-sm text-dim">{clock.ts ? simTime(clock.ts) : "not started"}</div>
-        </Card>
-      </div>
+        )}
+        {error && <div className="mt-3"><ErrorBox error={error} onRetry={start} /></div>}
+      </Card>
 
-      <div className="grid grid-cols-6 gap-3">
-        {COUNTERS.map(([k, label]) => (
-          <Card key={k} className="!p-3">
-            <div className="text-[11px] uppercase tracking-wider text-dim">{label}</div>
-            <div data-testid={`counter-${k}`} className="font-mono text-2xl font-semibold">
+      <dl className="grid grid-cols-3 overflow-hidden rounded-xl border border-line bg-panel sm:grid-cols-6">
+        {COUNTERS.map(([k, label], i) => (
+          <div key={k} className={`px-4 py-3 ${i ? "border-l border-line" : ""}`}>
+            <dt className="text-xs text-dim">{label}</dt>
+            <dd data-testid={`counter-${k}`} className="mt-0.5 text-2xl font-semibold tabular-nums">
               {run ? run.counters[k].toLocaleString() : "—"}
-            </div>
-          </Card>
+            </dd>
+          </div>
         ))}
-      </div>
+      </dl>
 
-      <div className="flex flex-wrap gap-2">
+      <div className="flex flex-wrap items-center gap-2">
+        <span className="mr-1 text-xs text-dim">Checks at work</span>
         {AGENTS.map((a) => (
-          <span key={`${a}-${fired[a] ?? 0}`} data-testid={`agent-${a}`} data-fired={fired[a] ?? 0} className={`rounded-full border px-3 py-1 text-xs ${fired[a] ? "animate-flash border-accent/60 text-accent" : "border-line text-dim"}`}>
-            ● {AGENT_LABEL[a]} {fired[a] ? <span className="font-mono text-dim">×{fired[a]}</span> : null}
+          <span key={`${a}-${fired[a] ?? 0}`} data-testid={`agent-${a}`} data-fired={fired[a] ?? 0} className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-xs ${fired[a] ? "animate-flash border-accent/60 text-fg" : "border-line text-dim"}`}>
+            <span aria-hidden className={`h-1.5 w-1.5 rounded-full ${fired[a] ? "bg-accent" : "bg-line"}`} />
+            {AGENT_LABEL[a]} {fired[a] ? <span className="tabular-nums text-dim">×{fired[a]}</span> : null}
           </span>
         ))}
       </div>
 
-      <div className="grid grid-cols-[minmax(0,1fr)_18rem] gap-4">
-        <div className="grid grid-cols-4 gap-3">
+      <div className="grid gap-4 xl:grid-cols-[minmax(0,1fr)_19rem]">
+        <div className="grid grid-cols-2 gap-4 lg:grid-cols-4">
           {LANES.map((lane) => (
-            <Card key={lane} title={LANE_LABEL[lane]} right={<span className="font-mono text-[11px] text-dim">{AGENT_LABEL[LANE_AGENT[lane]]}</span>} className="h-[32rem] overflow-hidden">
+            <Card key={lane} title={<>{LANE_LABEL[lane]}<span className="block text-xs font-normal text-dim">scored by {AGENT_LABEL[LANE_AGENT[lane]]}</span></>} className="h-[32rem] overflow-hidden !p-4">
               <ul data-testid={`lane-${lane}`} className="space-y-1.5">
-                {lanes[lane].length === 0 && <Empty>{run ? "waiting for events…" : "start a run"}</Empty>}
-                {lanes[lane].map(({ ev, score }) => (
-                  <li key={ev.event_id} className={`animate-slide-in rounded border px-2 py-1 font-mono text-[11px] ${score !== undefined && score >= 0.4 ? "border-warn/50 bg-warn/5" : "border-line"}`}>
-                    <div className="flex justify-between gap-2">
-                      <span className="truncate">{ev.user_id}</span>
-                      <span className="shrink-0 text-dim">{ev.ts.slice(11, 19)}</span>
-                    </div>
-                    <div className="flex justify-between gap-2 text-dim">
-                      <span className="truncate">{ev.country ?? ""} {ev.ip ?? ""}</span>
-                      {score !== undefined && <span className={score >= 0.4 ? "text-warn" : ""}>{score.toFixed(2)}</span>}
-                    </div>
-                    {reveal && ev.truth?.campaign_id && <Badge tone="bad" className="mt-1">{ev.truth.campaign_id}{ev.truth.is_takeover_point ? " · takeover" : ""}</Badge>}
-                  </li>
-                ))}
+                {lanes[lane].length === 0 && <Empty>{run ? "Waiting for events…" : "Start a run to see events"}</Empty>}
+                {lanes[lane].map(({ ev, score }) => {
+                  const hot = score !== undefined && score >= 0.4;
+                  return (
+                    <li key={ev.event_id} className={`animate-slide-in rounded-md border px-2.5 py-1.5 text-xs ${hot ? "border-warn/50 bg-warn/5" : "border-line"}`}>
+                      <div className="flex justify-between gap-2">
+                        <span className="truncate font-mono">{ev.user_id}</span>
+                        <span className="shrink-0 tabular-nums text-dim">{ev.ts.slice(11, 19)}</span>
+                      </div>
+                      <div className="flex justify-between gap-2 text-dim">
+                        <span className="truncate">{ev.country ?? ""} {ev.ip ?? ""}</span>
+                        {score !== undefined && <span className={`tabular-nums ${hot ? "font-semibold text-warn" : ""}`}>{score.toFixed(2)}</span>}
+                      </div>
+                      {reveal && ev.truth?.campaign_id && <Badge tone="bad" className="mt-1">{ev.truth.campaign_id}{ev.truth.is_takeover_point ? " · takeover" : ""}</Badge>}
+                    </li>
+                  );
+                })}
               </ul>
             </Card>
           ))}
         </div>
-        <Card title="Cases" className="h-[32rem] overflow-hidden">
+        <Card title="Cases opened" className="h-[32rem] overflow-hidden !p-4">
           {toasts.length === 0 ? (
             <Empty>No cases yet</Empty>
           ) : (
             <ul className="space-y-2">
-              {toasts.map((c) => (
-                <li key={c.case_id} className="animate-slide-in">
-                  <Link href={`/cases/${c.case_id}`} className="block rounded-md border border-accent/40 bg-accent/5 p-2 text-sm hover:bg-accent/10">
-                    <div className="flex items-center justify-between">
-                      <span className="font-mono">{c.case_id}</span>
-                      <ActionBadge action={c.action} />
-                    </div>
-                    <div className="text-xs text-dim">
-                      {c.user_id} · risk {c.risk_at_open.toFixed(2)} · {simTime(c.opened_at, c.day)}
-                    </div>
-                  </Link>
-                </li>
-              ))}
+              {toasts.map((c) => {
+                const t = actionTone(c.action);
+                return (
+                  <li key={c.case_id} className="animate-slide-in">
+                    <Link href={`/cases/${c.case_id}`} className={`block rounded-md border-l-2 bg-bg/60 p-2.5 text-sm hover:bg-white/5 ${{ bad: "border-bad", warn: "border-warn", good: "border-good", dim: "border-line" }[t]}`}>
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="truncate font-mono text-xs">{c.case_id}</span>
+                        <ActionBadge action={c.action} />
+                      </div>
+                      <div className="mt-0.5 font-medium">{c.action ? ACTION_WORDS[c.action] : "Deciding…"}</div>
+                      <div className="text-xs text-dim">
+                        Account {c.user_id}, risk {c.risk_at_open.toFixed(2)}, {simTime(c.opened_at, c.day)}
+                      </div>
+                    </Link>
+                  </li>
+                );
+              })}
             </ul>
           )}
-          {runId && <Link href={`/cases?run_id=${runId}`} className="mt-3 block text-xs text-accent">All cases for this run →</Link>}
+          {runId && <Link href={`/cases?run_id=${runId}`} className="mt-3 block text-sm text-accent underline-offset-2 hover:underline">All cases for this run</Link>}
         </Card>
       </div>
     </div>
