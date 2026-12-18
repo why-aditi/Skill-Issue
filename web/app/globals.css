@@ -10,11 +10,15 @@
   --color-good: #4ade80;
   --color-warn: #fbbf24;
   --color-bad: #f43f5e;
+  --color-ink: #07090d; /* text on bright buttons */
   --font-mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  --font-serif: Charter, "Bitstream Charter", "Sitka Text", Cambria, Georgia, serif;
 }
 
 html { color-scheme: dark; }
-body { background: var(--color-bg); color: var(--color-fg); font-family: ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif; }
+::selection { background: color-mix(in srgb, var(--color-accent) 35%, transparent); }
+:focus-visible { outline: 2px solid var(--color-accent); outline-offset: 2px; }
+body { background: var(--color-bg); color: var(--color-fg); font-family: ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif; -webkit-font-smoothing: antialiased; font-variant-numeric: tabular-nums; }
 
 @keyframes slide-in { from { opacity: 0; transform: translateY(-6px); } to { opacity: 1; transform: none; } }
 .animate-slide-in { animation: slide-in 0.25s ease-out; }
@@ -22,3 +26,7 @@ body { background: var(--color-bg); color: var(--color-fg); font-family: ui-sans
 .animate-promote { animation: promote 0.7s ease-in forwards; }
 @keyframes flash { 0% { background: color-mix(in srgb, var(--color-accent) 35%, transparent); border-color: var(--color-accent); color: #fff; } 100% { } }
 .animate-flash { animation: flash 0.9s ease-out; }
+
+/* Case page: briefly mark the row a reason or timeline link jumped to. */
+@keyframes target-pulse { from { background: color-mix(in srgb, var(--color-accent) 22%, transparent); } }
+@media (prefers-reduced-motion: no-preference) { .jump-target:target { animation: target-pulse 1.4s ease-out; } }

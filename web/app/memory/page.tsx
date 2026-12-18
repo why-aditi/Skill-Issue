@@ -6,9 +6,9 @@ import { useRouter } from "next/navigation";
 import { useMemo } from "react";
 import { useApi } from "@/lib/api";
 import type { CaseSummary, PatternOut } from "@/lib/types";
-import { Async, Card, Empty } from "@/components/ui";
+import { Async, Card, Empty, PageHeader } from "@/components/ui";
 
-const box = (border: string, bg = "#0d1117") => ({ background: bg, color: "#d7e0ea", border: `1px solid ${border}`, borderRadius: 6, fontSize: 11, fontFamily: "ui-monospace, monospace", width: 170 });
+const box = (border: string, bg = "#0d1117") => ({ background: bg, color: "#d7e0ea", border: `1px solid ${border}`, borderRadius: 8, fontSize: 11, fontFamily: "ui-monospace, monospace", width: 170 });
 
 function buildGraph(patterns: PatternOut[], cases: CaseSummary[]) {
   const matches = Object.fromEntries(cases.map((c) => [c.case_id, c.matched_pattern_ids]));
@@ -59,10 +59,17 @@ function Graph({ patterns, cases }: { patterns: PatternOut[]; cases: CaseSummary
   if (g.nodes.length === 0) return <Empty>No fingerprints or cases yet.</Empty>;
   return (
     <>
-      <p className="mb-2 text-xs text-dim">
-        {patterns.length} fingerprints · {cases.length} cases · <span className="text-bad">{g.returning} returning attacker{g.returning === 1 ? "" : "s"}</span>
-      </p>
-      <div data-testid="memory-graph" className="h-[70vh] rounded border border-line">
+      <div className="mb-3 flex flex-wrap items-center gap-x-6 gap-y-2 text-sm">
+        <span>{patterns.length} fingerprints</span>
+        <span>{cases.length} cases</span>
+        <span className="font-semibold text-bad">{g.returning} returning attacker{g.returning === 1 ? "" : "s"}</span>
+        <span className="ml-auto flex flex-wrap gap-4 text-xs text-dim">
+          <span className="flex items-center gap-1.5"><span aria-hidden className="h-0.5 w-5 bg-accent" />learned from</span>
+          <span className="flex items-center gap-1.5"><span aria-hidden className="h-0.5 w-5 bg-bad" />matched later</span>
+          <span>Click a case to open it</span>
+        </span>
+      </div>
+      <div data-testid="memory-graph" className="h-[68vh] overflow-hidden rounded-lg border border-line bg-bg">
         <ReactFlow nodes={g.nodes} edges={g.edges} fitView colorMode="dark" proOptions={{ hideAttribution: true }} onNodeClick={(_, n) => n.id.startsWith("c:") && router.push(`/cases/${n.id.slice(2)}`)}>
           <Background />
           <Controls />
@@ -76,8 +83,14 @@ export default function MemoryPage() {
   const patterns = useApi<PatternOut[]>("/patterns");
   const cases = useApi<CaseSummary[]>("/cases");
   return (
-    <Card title="Memory map · fingerprints ↔ cases ↔ accounts">
-      <Async q={patterns}>{(ps) => <Async q={cases}>{(cs) => <Graph patterns={ps} cases={cs} />}</Async>}</Async>
-    </Card>
+    <>
+      <PageHeader
+        title="Memory map"
+        lede="Attacker fingerprints on the left, the cases that taught or matched them in the middle, accounts on the right. Red marks a returning attacker: a fingerprint matched by a case it was not learned from."
+      />
+      <Card>
+        <Async q={patterns}>{(ps) => <Async q={cases}>{(cs) => <Graph patterns={ps} cases={cs} />}</Async>}</Async>
+      </Card>
+    </>
   );
 }
