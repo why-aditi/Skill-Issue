@@ -4,7 +4,7 @@ import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
 import { api, post, simTime, useReveal, withReveal, API_URL } from "@/lib/api";
 import type { AgentName, CaseSummary, EventOut, EventType, RunCreate, RunMode, RunStatus, SseName, SsePayloads } from "@/lib/types";
-import { ACTION_WORDS, ActionBadge, Badge, Button, Card, Empty, ErrorBox, PageHeader, actionTone } from "@/components/ui";
+import { ACTION_WORDS, Badge, Bar, Button, Card, Empty, ErrorBox, PageHeader, TONE_FILL, actionTone } from "@/components/ui";
 
 const LANES: EventType[] = ["login", "device", "txn", "support"];
 const LANE_LABEL: Record<EventType, string> = { login: "Login", device: "Device", txn: "Transaction", support: "Support" };
@@ -131,69 +131,66 @@ export default function LiveHive() {
     return () => clearInterval(t);
   }, [runId, runState]);
 
-  const field = "rounded-md border border-line bg-bg px-2.5 py-1.5 text-sm text-fg";
+  const field = "rounded-xl border-2 border-ink bg-panel px-2.5 py-1.5 text-sm font-semibold text-fg";
+  const pct = run ? Math.round(run.progress * 100) : 0;
   return (
     <div className="space-y-6">
       <PageHeader
         title="Live Hive"
-        lede="Simulated bank activity streams in below. Each check scores the events in its lane; when an account looks risky, a case opens on the right."
+        lede="Fake bank traffic streams in. Four checks score it. Risky accounts become cases."
         actions={
-          <div className="text-right">
-            <div data-testid="day-counter" className="font-serif text-3xl font-semibold text-fg">
+          <div className="-rotate-2 rounded-2xl border-2 border-ink bg-warn px-5 py-2 text-right shadow-pop">
+            <div data-testid="day-counter" className="font-display text-3xl font-black">
               {clock.day ? `Day ${clock.day}` : "Day —"}
             </div>
-            <div className="text-xs text-dim">{clock.ts ? `Simulated time ${simTime(clock.ts).slice(11)}` : "Not started"}</div>
+            <div className="text-xs font-semibold">{clock.ts ? `Sim time ${simTime(clock.ts).slice(11)}` : "Not started"}</div>
           </div>
         }
       />
 
-      <Card>
+      <Card className="!p-4">
         <div className="flex flex-wrap items-end gap-3 text-sm">
-          <label className="flex flex-col gap-1 text-xs text-dim">
+          <label className="flex flex-col gap-1 text-xs font-semibold text-dim">
             Mode
             <select value={form.mode} onChange={(e) => setForm({ ...form, mode: e.target.value as RunMode })} className={field}>
               <option value="meko">meko</option>
               <option value="baseline">baseline</option>
             </select>
           </label>
-          <label className="flex flex-col gap-1 text-xs text-dim">
+          <label className="flex flex-col gap-1 text-xs font-semibold text-dim">
             Seed
             <input type="number" value={form.seed} onChange={(e) => setForm({ ...form, seed: Number(e.target.value) })} className={`w-24 ${field}`} />
           </label>
-          <label className="flex flex-col gap-1 text-xs text-dim">
+          <label className="flex flex-col gap-1 text-xs font-semibold text-dim">
             Speed ×
             <input type="number" min={1} max={500} value={form.speed} onChange={(e) => setForm({ ...form, speed: Number(e.target.value) })} className={`w-24 ${field}`} />
           </label>
-          <label className="flex items-center gap-2 pb-2 text-xs text-dim">
-            <input type="checkbox" checked={form.demo} onChange={(e) => setForm({ ...form, demo: e.target.checked })} /> Demo mode
+          <label className="flex items-center gap-2 pb-2 text-sm font-semibold">
+            <input type="checkbox" checked={form.demo} onChange={(e) => setForm({ ...form, demo: e.target.checked })} className="h-4 w-4 accent-[var(--color-ink)]" /> Demo mode
           </label>
-          <div className="flex flex-wrap gap-2">
-            <Button onClick={start} disabled={active}>
+          <div className="flex flex-wrap gap-2 pb-0.5">
+            <Button onClick={start} disabled={active} className="!px-5">
               {runState === "running" ? "Running…" : "Start run"}
             </Button>
             <Button variant="ghost" onClick={() => control("pause")} disabled={runState !== "running"}>Pause</Button>
             <Button variant="ghost" onClick={() => control("resume")} disabled={runState !== "paused"}>Resume</Button>
             <Button variant="bad" onClick={() => control("stop")} disabled={!active}>Stop</Button>
           </div>
-          {run && (
-            <span className="ml-auto pb-1.5 font-mono text-xs text-dim">
-              {run.run_id} · {run.mode} · seed {run.seed} · {run.state} · {Math.round(run.progress * 100)}% · stream {stream}
+          <div className="ml-auto flex min-w-64 flex-1 flex-col items-end gap-1.5 pb-1 xl:max-w-md">
+            <span className="font-mono text-xs text-dim">
+              {run ? `${run.run_id} · ${run.mode} · seed ${run.seed} · ${run.state} · ${pct}% · stream ${stream}` : "No run yet"}
             </span>
-          )}
-        </div>
-        {run && (
-          <div className="mt-4 h-1 overflow-hidden rounded-full bg-line" aria-hidden>
-            <div className="h-full rounded-full bg-accent transition-[width] duration-700" style={{ width: `${Math.round(run.progress * 100)}%` }} />
+            <Bar value={run ? run.progress : 0} tone="accent" className="w-full" />
           </div>
-        )}
+        </div>
         {error && <div className="mt-3"><ErrorBox error={error} onRetry={start} /></div>}
       </Card>
 
-      <dl className="grid grid-cols-3 overflow-hidden rounded-xl border border-line bg-panel sm:grid-cols-6">
-        {COUNTERS.map(([k, label], i) => (
-          <div key={k} className={`px-4 py-3 ${i ? "border-l border-line" : ""}`}>
-            <dt className="text-xs text-dim">{label}</dt>
-            <dd data-testid={`counter-${k}`} className="mt-0.5 text-2xl font-semibold tabular-nums">
+      <dl className="grid grid-cols-3 gap-3 sm:grid-cols-6">
+        {COUNTERS.map(([k, label]) => (
+          <div key={k} className={`rounded-2xl border-2 border-ink px-4 py-3 shadow-pop-sm ${k === "cases" ? "bg-bad text-white" : k === "decisions" ? "bg-accent text-white" : "bg-panel"}`}>
+            <dt className="text-xs font-semibold opacity-75">{label}</dt>
+            <dd data-testid={`counter-${k}`} className="mt-1 font-display text-3xl font-black tabular-nums">
               {run ? run.counters[k].toLocaleString() : "—"}
             </dd>
           </div>
@@ -201,32 +198,32 @@ export default function LiveHive() {
       </dl>
 
       <div className="flex flex-wrap items-center gap-2">
-        <span className="mr-1 text-xs text-dim">Checks at work</span>
+        <span className="mr-1 font-display text-sm font-bold">Checks</span>
         {AGENTS.map((a) => (
-          <span key={`${a}-${fired[a] ?? 0}`} data-testid={`agent-${a}`} data-fired={fired[a] ?? 0} className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-xs ${fired[a] ? "animate-flash border-accent/60 text-fg" : "border-line text-dim"}`}>
-            <span aria-hidden className={`h-1.5 w-1.5 rounded-full ${fired[a] ? "bg-accent" : "bg-line"}`} />
-            {AGENT_LABEL[a]} {fired[a] ? <span className="tabular-nums text-dim">×{fired[a]}</span> : null}
+          <span key={`${a}-${fired[a] ?? 0}`} data-testid={`agent-${a}`} data-fired={fired[a] ?? 0} className={`inline-flex items-center gap-1.5 rounded-full border-2 px-3 py-1 text-xs font-bold ${fired[a] ? "animate-flash border-ink bg-panel" : "border-line bg-panel/60 text-dim"}`}>
+            <span aria-hidden className={`h-2 w-2 rounded-full ${fired[a] ? "bg-good" : "bg-line"}`} />
+            {AGENT_LABEL[a]} {fired[a] ? <span className="tabular-nums text-accent">×{fired[a]}</span> : null}
           </span>
         ))}
       </div>
 
-      <div className="grid gap-4 xl:grid-cols-[minmax(0,1fr)_19rem]">
+      <div className="grid gap-5 xl:grid-cols-[minmax(0,1fr)_22rem]">
         <div className="grid grid-cols-2 gap-4 lg:grid-cols-4">
           {LANES.map((lane) => (
-            <Card key={lane} title={<>{LANE_LABEL[lane]}<span className="block text-xs font-normal text-dim">scored by {AGENT_LABEL[LANE_AGENT[lane]]}</span></>} className="h-[32rem] overflow-hidden !p-4">
+            <Card key={lane} title={<>{LANE_LABEL[lane]}<span className="mt-0.5 block font-sans text-xs font-medium text-dim">by {AGENT_LABEL[LANE_AGENT[lane]]}</span></>} className={`${run ? "h-[34rem]" : "h-64"} overflow-hidden !p-4`}>
               <ul data-testid={`lane-${lane}`} className="space-y-1.5">
-                {lanes[lane].length === 0 && <Empty>{run ? "Waiting for events…" : "Start a run to see events"}</Empty>}
+                {lanes[lane].length === 0 && <Empty>{run ? "Waiting…" : "Hit Start run"}</Empty>}
                 {lanes[lane].map(({ ev, score }) => {
                   const hot = score !== undefined && score >= 0.4;
                   return (
-                    <li key={ev.event_id} className={`animate-slide-in rounded-md border px-2.5 py-1.5 text-xs ${hot ? "border-warn/50 bg-warn/5" : "border-line"}`}>
+                    <li key={ev.event_id} className={`animate-slide-in rounded-lg border-2 px-2.5 py-1.5 text-xs ${hot ? "border-ink bg-warn" : "border-line bg-panel"}`}>
                       <div className="flex justify-between gap-2">
-                        <span className="truncate font-mono">{ev.user_id}</span>
-                        <span className="shrink-0 tabular-nums text-dim">{ev.ts.slice(11, 19)}</span>
+                        <span className="truncate font-mono font-semibold">{ev.user_id}</span>
+                        <span className="shrink-0 tabular-nums opacity-70">{ev.ts.slice(11, 19)}</span>
                       </div>
-                      <div className="flex justify-between gap-2 text-dim">
-                        <span className="truncate">{ev.country ?? ""} {ev.ip ?? ""}</span>
-                        {score !== undefined && <span className={`tabular-nums ${hot ? "font-semibold text-warn" : ""}`}>{score.toFixed(2)}</span>}
+                      <div className="flex justify-between gap-2">
+                        <span className="truncate opacity-70">{ev.country ?? ""} {ev.ip ?? ""}</span>
+                        {score !== undefined && <span className={`tabular-nums ${hot ? "font-black" : "text-dim"}`}>{score.toFixed(2)}</span>}
                       </div>
                       {reveal && ev.truth?.campaign_id && <Badge tone="bad" className="mt-1">{ev.truth.campaign_id}{ev.truth.is_takeover_point ? " · takeover" : ""}</Badge>}
                     </li>
@@ -236,23 +233,23 @@ export default function LiveHive() {
             </Card>
           ))}
         </div>
-        <Card title="Cases opened" className="h-[32rem] overflow-hidden !p-4">
+        <Card title="Cases opened" right={toasts.length > 0 && <Badge tone="bad">{toasts.length} new</Badge>} className={`flex ${run ? "h-[34rem]" : "h-64"} flex-col overflow-hidden !p-4`}>
           {toasts.length === 0 ? (
-            <Empty>No cases yet</Empty>
+            <Empty>No cases yet. Quiet day.</Empty>
           ) : (
-            <ul className="space-y-2">
+            <ul className="space-y-2.5">
               {toasts.map((c) => {
                 const t = actionTone(c.action);
                 return (
                   <li key={c.case_id} className="animate-slide-in">
-                    <Link href={`/cases/${c.case_id}`} className={`block rounded-md border-l-2 bg-bg/60 p-2.5 text-sm hover:bg-white/5 ${{ bad: "border-bad", warn: "border-warn", good: "border-good", dim: "border-line" }[t]}`}>
+                    <Link href={`/cases/${c.case_id}`} className={`block rounded-xl border-2 border-ink p-2.5 text-sm shadow-pop-sm transition-transform hover:-translate-y-0.5 ${TONE_FILL[t]}`}>
                       <div className="flex items-center justify-between gap-2">
-                        <span className="truncate font-mono text-xs">{c.case_id}</span>
-                        <ActionBadge action={c.action} />
+                        <span className="truncate font-mono text-xs font-semibold">{c.case_id}</span>
+                        <span className="rounded-full bg-ink px-2 py-px font-mono text-[11px] font-bold text-white">{c.action ?? "PENDING"}</span>
                       </div>
-                      <div className="mt-0.5 font-medium">{c.action ? ACTION_WORDS[c.action] : "Deciding…"}</div>
-                      <div className="text-xs text-dim">
-                        Account {c.user_id}, risk {c.risk_at_open.toFixed(2)}, {simTime(c.opened_at, c.day)}
+                      <div className="mt-0.5 font-display text-base font-bold">{c.action ? ACTION_WORDS[c.action] : "Deciding…"}</div>
+                      <div className="text-xs font-medium opacity-80">
+                        {c.user_id}, risk {c.risk_at_open.toFixed(2)}, {simTime(c.opened_at, c.day)}
                       </div>
                     </Link>
                   </li>
@@ -260,7 +257,7 @@ export default function LiveHive() {
               })}
             </ul>
           )}
-          {runId && <Link href={`/cases?run_id=${runId}`} className="mt-3 block text-sm text-accent underline-offset-2 hover:underline">All cases for this run</Link>}
+          {runId && <Link href={`/cases?run_id=${runId}`} className="mt-auto pt-3 text-sm font-bold text-accent underline-offset-2 hover:underline">All cases for this run</Link>}
         </Card>
       </div>
     </div>

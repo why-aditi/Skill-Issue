@@ -156,6 +156,9 @@ class BenchSummary(BaseModel):
     rows: list[BenchRow]
     lead_time_by_day: list[dict[str, float | int | None]]  # {day, baseline, meko}
     reproduce: str  # exact command
+    # Headline: returning attackers stopped by memory, per valid seed, from bench/results/runs/*.json
+    returning_stopped: dict[str, list[int]] = {}
+    returning_total: int = 0  # returning campaigns in data/campaigns.yaml
 
 
 class SelfLearnOut(BaseModel):

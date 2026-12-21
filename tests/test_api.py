@@ -303,6 +303,15 @@ def test_metrics_selflearning_bench(
     b = BenchSummary.model_validate(client.get("/bench/summary").json())
     assert b.rows[0].meko_mean == 2.5 and b.rows[0].baseline_std is None
     assert b.lead_time_by_day == [{"day": 3, "baseline": 1.0, "meko": 4.0}] and "bench.export" in b.reproduce
+    assert b.returning_stopped == {} and b.returning_total == 5  # 5 returning campaigns in campaigns.yaml
+    (tmp_path / "runs").mkdir()
+    runs = [("meko_seed01", True, 3), ("meko_seed02", True, 4), ("meko_seed03", False, 5),
+            ("baseline_seed01", True, 0)]
+    for name, valid, stopped in runs:
+        rec = {"valid": valid, "returning_stopped": stopped}
+        (tmp_path / "runs" / f"{name}.json").write_text(json.dumps(rec))
+    b = BenchSummary.model_validate(client.get("/bench/summary").json())
+    assert b.returning_stopped == {"baseline": [0], "meko": [3, 4]}  # per valid seed, in seed order
 
 
 def test_run_stream_order(client: TestClient) -> None:

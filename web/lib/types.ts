@@ -163,6 +163,8 @@ export interface BenchSummary {
   rows: BenchRow[];
   lead_time_by_day: Record<string, number | null>[];
   reproduce: string;
+  returning_stopped?: Record<string, number[]>; // per valid seed
+  returning_total?: number;
 }
 
 export interface SelfLearnOut {
