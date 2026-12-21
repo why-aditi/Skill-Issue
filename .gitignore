@@ -13,4 +13,4 @@ web/.next/
 web/test-results/
 web/playwright-report/
 .env.deploy
-brag-output/
+brag-output*/
