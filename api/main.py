@@ -579,8 +579,10 @@ def bench_summary() -> BenchSummary:
         rec = json.loads(path.read_text(encoding="utf-8"))
         if rec.get("valid") and rec.get("returning_stopped") is not None:
             stopped.setdefault(path.stem.split("_seed")[0], []).append(int(rec["returning_stopped"]))
+    check_path = RESULTS / "benign_check.json"
+    check = json.loads(check_path.read_text(encoding="utf-8")) if check_path.exists() else None
     return BenchSummary(rows=rows, lead_time_by_day=by_day, reproduce=REPRODUCE,
-                        returning_stopped=stopped, returning_total=_returning_total())
+                        returning_stopped=stopped, returning_total=_returning_total(), benign_check=check)
 
 
 @app.get("/selflearning", response_model=list[SelfLearnOut])

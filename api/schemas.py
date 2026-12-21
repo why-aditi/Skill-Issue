@@ -159,6 +159,7 @@ class BenchSummary(BaseModel):
     # Headline: returning attackers stopped by memory, per valid seed, from bench/results/runs/*.json
     returning_stopped: dict[str, list[int]] = {}
     returning_total: int = 0  # returning campaigns in data/campaigns.yaml
+    benign_check: dict[str, Any] | None = None  # bench/results/benign_check.json, as written by bench.run
 
 
 class SelfLearnOut(BaseModel):

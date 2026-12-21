@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
-import { api, post, simTime, useReveal, withReveal, API_URL } from "@/lib/api";
+import { api, post, simTime, useReadOnly, useReveal, withReveal, API_URL } from "@/lib/api";
 import type { AgentName, CaseSummary, EventOut, EventType, RunCreate, RunMode, RunStatus, SseName, SsePayloads } from "@/lib/types";
 import { ACTION_WORDS, Badge, Bar, Button, Card, Empty, ErrorBox, PageHeader, TONE_FILL, actionTone } from "@/components/ui";
 
@@ -33,6 +33,7 @@ const MAX_ROWS = 40;
 
 export default function LiveHive() {
   const reveal = useReveal();
+  const readOnly = useReadOnly();
   const [form, setForm] = useState<RunCreate>({ mode: "meko", seed: 42, speed: 100, demo: false });
   const [run, setRun] = useState<RunStatus | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -148,6 +149,21 @@ export default function LiveHive() {
         }
       />
 
+      {readOnly ? (
+        <Card className="!p-4">
+          <div data-testid="read-only-banner" className="flex flex-wrap items-center gap-3 text-sm">
+            <span className="rounded-full border-2 border-ink bg-warn px-3 py-1 text-xs font-bold">Read-only demo</span>
+            <span>
+              A recorded Meko run (seed 5, <span className="font-mono text-xs">e2e_8a826c26</span>). To start your own run, see the{" "}
+              <a href="https://github.com/why-aditi/Skill-Issue#run-it-locally" className="font-semibold text-accent underline-offset-2 hover:underline">README</a>.
+            </span>
+            <span className="ml-auto flex gap-2">
+              <Link href="/cases" className="rounded-xl border-2 border-ink bg-accent px-4 py-1.5 font-bold text-white shadow-pop-sm">Open the cases</Link>
+              <Link href="/results" className="rounded-xl border-2 border-ink bg-panel px-4 py-1.5 font-bold shadow-pop-sm">See the results</Link>
+            </span>
+          </div>
+        </Card>
+      ) : (
       <Card className="!p-4">
         <div className="flex flex-wrap items-end gap-3 text-sm">
           <label className="flex flex-col gap-1 text-xs font-semibold text-dim">
@@ -185,6 +201,7 @@ export default function LiveHive() {
         </div>
         {error && <div className="mt-3"><ErrorBox error={error} onRetry={start} /></div>}
       </Card>
+      )}
 
       <dl className="grid grid-cols-3 gap-3 sm:grid-cols-6">
         {COUNTERS.map(([k, label]) => (
@@ -212,7 +229,13 @@ export default function LiveHive() {
           {LANES.map((lane) => (
             <Card key={lane} title={<>{LANE_LABEL[lane]}<span className="mt-0.5 block font-sans text-xs font-medium text-dim">by {AGENT_LABEL[LANE_AGENT[lane]]}</span></>} className={`${run ? "h-[34rem]" : "h-64"} overflow-hidden !p-4`}>
               <ul data-testid={`lane-${lane}`} className="space-y-1.5">
-                {lanes[lane].length === 0 && <Empty>{run ? "Waiting…" : "Hit Start run"}</Empty>}
+                {lanes[lane].length === 0 && (
+                  <Empty>
+                    {run ? "Waiting…" : readOnly ? (
+                      <>Recorded run: see the <Link href="/cases" className="font-semibold text-accent">cases</Link> and <Link href="/results" className="font-semibold text-accent">results</Link></>
+                    ) : "Hit Start run"}
+                  </Empty>
+                )}
                 {lanes[lane].map(({ ev, score }) => {
                   const hot = score !== undefined && score >= 0.4;
                   return (

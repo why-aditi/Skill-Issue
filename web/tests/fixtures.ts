@@ -75,6 +75,7 @@ export const bench: BenchSummary = {
   ],
   lead_time_by_day: [1, 2, 3, 4, 5].map((day) => ({ day, baseline: 1, meko: day > 2 ? day + 1 : 1 })),
   reproduce: "uv run python -m bench.run --seeds 10",
+  benign_check: { mean: 27.8, baseline_mean: 23.8, passed: false, seeds: [1, 2, 3, 4, 5] },
 };
 
 const CORS = { "access-control-allow-origin": "*", "access-control-allow-headers": "*", "access-control-allow-methods": "GET,POST,OPTIONS" };
@@ -119,10 +120,14 @@ export async function mockApi(page: Page) {
   });
 }
 
-/** Every test gets a mocked API and fails on console errors / page errors. */
-export const test = base.extend<{ errors: string[] }>({
+/** Every test gets a mocked API and fails on console errors / page errors. Tests run writable (a runtime
+ * demo token, as a local build with NEXT_PUBLIC_DEMO_TOKEN would have) unless they set `readOnly`,
+ * which is how the public deploy behaves: built without a token. */
+export const test = base.extend<{ errors: string[]; readOnly: boolean }>({
+  readOnly: [false, { option: true }],
   errors: [
-    async ({ page }, use) => {
+    async ({ page, readOnly }, use) => {
+      if (!readOnly) await page.addInitScript(() => { window.__SI_DEMO_TOKEN__ = "test-token"; });
       const errors: string[] = [];
       page.on("console", (m) => m.type() === "error" && errors.push(m.text()));
       page.on("pageerror", (e) => errors.push(e.message));

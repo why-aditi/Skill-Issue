@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { useParams } from "next/navigation";
 import { useState, type ReactNode } from "react";
-import { API_URL, post, useApi, useReveal, withReveal } from "@/lib/api";
+import { API_URL, post, useApi, useReadOnly, useReveal, withReveal } from "@/lib/api";
 import type { Action, CaseDetail, CaseTrace, EventOut, EvidenceBullet, PatternOut, ScoreOut, UserProfile } from "@/lib/types";
 import { ACTION_WORDS, Async, Badge, Bar, Button, Card, Empty, ErrorBox, FingerprintSummary, STATUS_WORDS, TONE_BAR, TONE_FILL, actionTone, type Tone } from "@/components/ui";
 
@@ -402,6 +402,7 @@ export default function CasePage() {
   const trace = useApi<CaseTrace>(`/cases/${id}/trace`);
   const [busy, setBusy] = useState(false);
   const [actErr, setActErr] = useState<string | null>(null);
+  const readOnly = useReadOnly();
 
   async function verdict(kind: "confirm" | "dismiss") {
     setBusy(true);
@@ -437,8 +438,9 @@ export default function CasePage() {
                 </p>
                 <div className="flex flex-wrap gap-2">
                   <a href={`${API_URL}/cases/${id}/artifact`} target="_blank" rel="noreferrer" className="rounded-xl border-2 border-ink bg-panel px-4 py-1.5 text-sm font-bold shadow-pop-sm hover:-translate-y-px hover:shadow-pop">Download case file</a>
-                  <Button variant="good" disabled={busy || c.status === "confirmed"} onClick={() => verdict("confirm")}>Confirm</Button>
-                  <Button variant="bad" disabled={busy || c.status === "dismissed"} onClick={() => verdict("dismiss")}>Dismiss</Button>
+                  <Button variant="good" disabled={readOnly || busy || c.status === "confirmed"} onClick={() => verdict("confirm")}>Confirm</Button>
+                  <Button variant="bad" disabled={readOnly || busy || c.status === "dismissed"} onClick={() => verdict("dismiss")}>Dismiss</Button>
+                  {readOnly && <p data-testid="read-only-note" className="basis-full text-right text-xs font-semibold text-dim">Read-only demo: Confirm and Dismiss are off.</p>}
                 </div>
               </div>
               {actErr && <ErrorBox error={actErr} />}

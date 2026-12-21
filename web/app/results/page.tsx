@@ -82,13 +82,32 @@ function MetricTile({ label, better, row, show }: { label: string; better: "high
   );
 }
 
+// Seeds per condition: the smallest n across rows and both conditions (every row should agree).
+const seeds = (s: BenchSummary) => (s.rows.length ? Math.min(...s.rows.flatMap((r) => [r.n_baseline, r.n_meko])) : 0);
+
+// The pre-registered benign-friction check (bench/results/benign_check.json), reported as it came out.
+function BenignCheck({ s }: { s: BenchSummary }) {
+  const b = s.benign_check;
+  if (!b) return null;
+  return (
+    <div data-testid="benign-check" className="flex flex-wrap items-center gap-3 rounded-2xl border-2 border-ink bg-panel px-5 py-3 text-sm shadow-pop-sm">
+      <span className={`rounded-full border-2 border-ink px-3 py-0.5 text-xs font-black ${b.passed ? "bg-good" : "bg-bad text-white"}`}>{b.passed ? "PASS" : "FAIL"}</span>
+      <span>
+        <b>Benign friction check:</b> Meko stepped up {b.mean.toFixed(1)} benign accounts a seed, the baseline {b.baseline_mean.toFixed(1)}.
+        {!b.passed && " About half of the gap is the two travel decoys (see the README)."}
+      </span>
+    </div>
+  );
+}
+
 function Results({ s }: { s: BenchSummary }) {
   return (
     <div className="space-y-6">
       <PageHeader
         title="Results"
-        lede={<>Same simulated attacks, two ways. <b style={{ color: BASE }}>Baseline</b>: no shared memory. <b style={{ color: MEKO }}>Meko</b>: checks share attacker fingerprints. Mean ± std over n seeded runs.</>}
+        lede={<>Same simulated attacks, two ways. <b style={{ color: BASE }}>Baseline</b>: no shared memory. <b style={{ color: MEKO }}>Meko</b>: checks share attacker fingerprints. Mean ± std over {seeds(s)} seeded runs each.</>}
       />
+      <BenignCheck s={s} />
       <div className="grid gap-6 md:grid-cols-2 xl:grid-cols-4">
         <ReturningTile s={s} />
         {HEADLINES.map(([re, label, better, show]) => <MetricTile key={label} label={label} better={better} show={show} row={s.rows.find((r) => re.test(r.metric))} />)}

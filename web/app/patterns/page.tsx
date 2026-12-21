@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useState } from "react";
-import { post, useApi } from "@/lib/api";
+import { post, useApi, useReadOnly } from "@/lib/api";
 import type { PatternOut, SelfLearnOut } from "@/lib/types";
 import { Async, Badge, Button, Card, Empty, ErrorBox, FingerprintSummary, PageHeader } from "@/components/ui";
 
@@ -69,6 +69,7 @@ export default function PatternsPage() {
   const promoted = useApi<PatternOut[]>("/patterns?status=promoted");
   const [leaving, setLeaving] = useState<string | null>(null);
   const [err, setErr] = useState<string | null>(null);
+  const readOnly = useReadOnly();
 
   async function act(p: PatternOut, kind: "approve" | "reject") {
     setErr(null);
@@ -101,6 +102,7 @@ export default function PatternsPage() {
       <div className="grid gap-6 lg:grid-cols-2 xl:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_24rem]">
         <Card title="Drafts to review">
           {err && <div className="mb-3"><ErrorBox error={err} /></div>}
+          {readOnly && <p data-testid="read-only-note" className="mb-3 text-xs font-semibold text-dim">Read-only demo: Approve and Reject are off.</p>}
           <Async q={drafts}>
             {(ps) =>
               ps.length === 0 ? <Empty>No drafts. Confirm a case to make one.</Empty> : (
@@ -111,8 +113,8 @@ export default function PatternsPage() {
                       <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t-2 border-ink/15 pt-3">
                         <Sources ids={p.source_case_ids} />
                         <div className="flex shrink-0 gap-2">
-                          <Button variant="ghost" onClick={() => act(p, "reject")}>Reject</Button>
-                          <Button variant="good" onClick={() => act(p, "approve")}>Approve</Button>
+                          <Button variant="ghost" disabled={readOnly} onClick={() => act(p, "reject")}>Reject</Button>
+                          <Button variant="good" disabled={readOnly} onClick={() => act(p, "approve")}>Approve</Button>
                         </div>
                       </div>
                     </li>

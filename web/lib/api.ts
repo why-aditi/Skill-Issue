@@ -1,9 +1,23 @@
 "use client";
 
-import { createContext, useCallback, useContext, useEffect, useState } from "react";
+import { createContext, useCallback, useContext, useEffect, useState, useSyncExternalStore } from "react";
 
 export const API_URL = (process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000").replace(/\/$/, "");
-const DEMO_TOKEN = process.env.NEXT_PUBLIC_DEMO_TOKEN || "";
+const BUILD_TOKEN = process.env.NEXT_PUBLIC_DEMO_TOKEN || "";
+
+declare global {
+  interface Window {
+    __SI_DEMO_TOKEN__?: string;
+  }
+}
+// The e2e tests set window.__SI_DEMO_TOKEN__ to drive the writable UI on a build without a token.
+// Harmless elsewhere: the API still checks the token on every write.
+const demoToken = () => (typeof window === "undefined" ? "" : window.__SI_DEMO_TOKEN__) || BUILD_TOKEN;
+const noSubscribe = () => () => {};
+
+/** True when writes would be refused: the site was built without NEXT_PUBLIC_DEMO_TOKEN, like the
+ * public Vercel demo. Starting runs, confirming cases and approving fingerprints are then hidden or off. */
+export const useReadOnly = () => useSyncExternalStore(noSubscribe, () => !demoToken(), () => !BUILD_TOKEN);
 
 export async function api<T>(path: string, init?: RequestInit): Promise<T> {
   const write = init?.method && init.method !== "GET";
@@ -11,7 +25,7 @@ export async function api<T>(path: string, init?: RequestInit): Promise<T> {
     ...init,
     headers: {
       ...(init?.body ? { "Content-Type": "application/json" } : {}),
-      ...(write ? { "X-Demo-Token": DEMO_TOKEN } : {}),
+      ...(write ? { "X-Demo-Token": demoToken() } : {}),
       ...init?.headers,
     },
   });
