@@ -547,6 +547,15 @@ def _num(v: str | None) -> float | None:
     return float(v) if v not in (None, "") else None
 
 
+def _returning_total() -> int:
+    import yaml
+
+    from data.synthesize import CAMPAIGNS_YAML
+
+    campaigns = yaml.safe_load(CAMPAIGNS_YAML.read_text(encoding="utf-8"))["campaigns"]
+    return sum(1 for c in campaigns if c.get("returns_of"))
+
+
 @app.get("/bench/summary", response_model=BenchSummary)
 def bench_summary() -> BenchSummary:
     rows = [
@@ -565,7 +574,13 @@ def bench_summary() -> BenchSummary:
         {"day": int(r["day"]), "baseline": _num(r["baseline"]), "meko": _num(r["meko"])}
         for r in _read_csv(RESULTS / "lead_time_by_day.csv")
     ]
-    return BenchSummary(rows=rows, lead_time_by_day=by_day, reproduce=REPRODUCE)
+    stopped: dict[str, list[int]] = {}
+    for path in sorted((RESULTS / "runs").glob("*_seed*.json")):
+        rec = json.loads(path.read_text(encoding="utf-8"))
+        if rec.get("valid") and rec.get("returning_stopped") is not None:
+            stopped.setdefault(path.stem.split("_seed")[0], []).append(int(rec["returning_stopped"]))
+    return BenchSummary(rows=rows, lead_time_by_day=by_day, reproduce=REPRODUCE,
+                        returning_stopped=stopped, returning_total=_returning_total())
 
 
 @app.get("/selflearning", response_model=list[SelfLearnOut])

@@ -1,32 +1,53 @@
 @import "tailwindcss";
 
+/* Skill Issue: bright paper, blue-black ink, sticker-style hard shadows, one vivid colour per meaning. */
 @theme {
-  --color-bg: #07090d;
-  --color-panel: #0d1117;
-  --color-line: #1f2733;
-  --color-fg: #d7e0ea;
-  --color-dim: #7d8a99;
-  --color-accent: #3ee0c5;
-  --color-good: #4ade80;
-  --color-warn: #fbbf24;
-  --color-bad: #f43f5e;
-  --color-ink: #07090d; /* text on bright buttons */
+  --color-bg: #eaf5ff; /* paper */
+  --color-panel: #ffffff; /* card */
+  --color-line: #c9dae8; /* soft divider */
+  --color-fg: #0f1b26; /* ink: text, borders, shadows */
+  --color-ink: #0f1b26;
+  --color-dim: #4a5a68;
+  --color-accent: #0a66ff; /* cobalt: brand, links */
+  --color-good: #10c487; /* mint: ALLOW, confirmed, better */
+  --color-warn: #ffd23f; /* lemon: STEP_UP */
+  --color-bad: #ff3d6e; /* hot pink: BLOCK, attacker */
+  --color-sky: #3cc8ff;
+  --font-display: var(--font-unbounded), "Arial Black", sans-serif;
+  --font-sans: var(--font-onest), ui-sans-serif, system-ui, "Segoe UI", sans-serif;
   --font-mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
-  --font-serif: Charter, "Bitstream Charter", "Sitka Text", Cambria, Georgia, serif;
+  --shadow-pop: 4px 4px 0 0 #0f1b26;
+  --shadow-pop-sm: 2px 2px 0 0 #0f1b26;
+  --shadow-pop-lg: 7px 7px 0 0 #0f1b26;
 }
 
-html { color-scheme: dark; }
-::selection { background: color-mix(in srgb, var(--color-accent) 35%, transparent); }
-:focus-visible { outline: 2px solid var(--color-accent); outline-offset: 2px; }
-body { background: var(--color-bg); color: var(--color-fg); font-family: ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif; -webkit-font-smoothing: antialiased; font-variant-numeric: tabular-nums; }
+html { color-scheme: light; }
+::selection { background: var(--color-warn); color: var(--color-ink); }
+:focus-visible { outline: 3px solid var(--color-accent); outline-offset: 2px; }
+body {
+  background-color: var(--color-bg);
+  /* faint dot grid, like graph paper on a game board */
+  background-image: radial-gradient(color-mix(in srgb, var(--color-ink) 9%, transparent) 1px, transparent 1px);
+  background-size: 22px 22px;
+  color: var(--color-fg);
+  font-family: var(--font-sans);
+  -webkit-font-smoothing: antialiased;
+  font-variant-numeric: tabular-nums;
+}
 
 @keyframes slide-in { from { opacity: 0; transform: translateY(-6px); } to { opacity: 1; transform: none; } }
 .animate-slide-in { animation: slide-in 0.25s ease-out; }
-@keyframes promote { 0% { transform: scale(1); } 40% { transform: scale(1.04); box-shadow: 0 0 0 2px var(--color-good); } 100% { transform: translateY(40px) scale(0.9); opacity: 0; } }
+@keyframes promote { 0% { transform: scale(1); } 40% { transform: scale(1.04) rotate(-1deg); box-shadow: 6px 6px 0 var(--color-good); } 100% { transform: translateX(60px) scale(0.9); opacity: 0; } }
 .animate-promote { animation: promote 0.7s ease-in forwards; }
-@keyframes flash { 0% { background: color-mix(in srgb, var(--color-accent) 35%, transparent); border-color: var(--color-accent); color: #fff; } 100% { } }
-.animate-flash { animation: flash 0.9s ease-out; }
+@keyframes flash { 0% { background: var(--color-warn); transform: scale(1.08); } 100% { } }
+.animate-flash { animation: flash 0.6s ease-out; }
+
+/* The verdict sticker lands once when the case opens. */
+@keyframes stamp { 0% { transform: scale(1.35) rotate(-6deg); opacity: 0; } 60% { transform: scale(0.97) rotate(-2.5deg); opacity: 1; } 100% { transform: rotate(-2deg); } }
+.sticker { transform: rotate(-2deg); }
+@media (prefers-reduced-motion: no-preference) { .sticker { animation: stamp 0.45s cubic-bezier(.2,.9,.3,1.2) both; } }
 
 /* Case page: briefly mark the row a reason or timeline link jumped to. */
-@keyframes target-pulse { from { background: color-mix(in srgb, var(--color-accent) 22%, transparent); } }
+@keyframes target-pulse { from { background: color-mix(in srgb, var(--color-warn) 70%, transparent); } }
 @media (prefers-reduced-motion: no-preference) { .jump-target:target { animation: target-pulse 1.4s ease-out; } }
+@media (prefers-reduced-motion: reduce) { .animate-slide-in, .animate-flash, .animate-promote, .animate-pulse { animation: none !important; } }

@@ -4,10 +4,28 @@ import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { Suspense } from "react";
 import { simTime, useApi } from "@/lib/api";
-import type { CaseStatus, CaseSummary } from "@/lib/types";
-import { ACTION_WORDS, ActionBadge, Async, Card, Empty, PageHeader, STATUS_WORDS, actionTone } from "@/components/ui";
+import type { Action, CaseStatus, CaseSummary } from "@/lib/types";
+import { ACTION_WORDS, ActionBadge, Async, Badge, Bar, Card, Empty, PageHeader, STATUS_TONE, STATUS_WORDS, TONE_FILL, actionTone } from "@/components/ui";
 
 const STATUSES: (CaseStatus | "")[] = ["", "open", "decided", "confirmed", "dismissed"];
+const ACTIONS: Action[] = ["BLOCK", "STEP_UP", "ALLOW"];
+
+function Tally({ cases }: { cases: CaseSummary[] }) {
+  return (
+    <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
+      <div className="rounded-2xl border-2 border-ink bg-ink px-5 py-4 text-white shadow-pop-sm">
+        <p className="text-sm font-semibold opacity-75">Cases</p>
+        <p className="font-display text-4xl font-black">{cases.length}</p>
+      </div>
+      {ACTIONS.map((a) => (
+        <div key={a} className={`rounded-2xl border-2 border-ink px-5 py-4 shadow-pop-sm ${TONE_FILL[actionTone(a)]}`}>
+          <p className="text-sm font-semibold opacity-80">{ACTION_WORDS[a]}</p>
+          <p className="font-display text-4xl font-black">{cases.filter((c) => c.action === a).length}</p>
+        </div>
+      ))}
+    </div>
+  );
+}
 
 function CasesList() {
   const sp = useSearchParams();
@@ -23,76 +41,81 @@ function CasesList() {
     router.replace(`/cases?${p}`);
   };
 
-  const tone = { bad: "text-bad", warn: "text-warn", good: "text-good", dim: "text-dim" } as const;
-  const bar = { bad: "bg-bad", warn: "bg-warn", good: "bg-good", dim: "bg-dim" } as const;
   return (
     <>
       <PageHeader
         title="Cases"
-        lede="Each case is one account the system grew suspicious of. Open a case to see what it decided and why."
+        lede="One case = one account that looked fishy. Open it to see the call and why."
         actions={
-          <>
-            <label className="flex items-center gap-2 text-xs text-dim">
-              Run
-              <input placeholder="run_id" defaultValue={runId} onKeyDown={(e) => e.key === "Enter" && setParam("run_id", e.currentTarget.value)} className="w-44 rounded-md border border-line bg-panel px-2.5 py-1.5 font-mono text-sm text-fg" />
-            </label>
-            <label className="flex items-center gap-2 text-xs text-dim">
-              Status
-              <select value={status} onChange={(e) => setParam("status", e.target.value)} className="rounded-md border border-line bg-panel px-2.5 py-1.5 text-sm text-fg">
-                {STATUSES.map((s) => (
-                  <option key={s} value={s}>{s ? STATUS_WORDS[s] : "Any status"}</option>
-                ))}
-              </select>
-            </label>
-          </>
+          <label className="flex items-center gap-2 text-sm font-semibold">
+            Run
+            <input placeholder="run_id, then Enter" defaultValue={runId} onKeyDown={(e) => e.key === "Enter" && setParam("run_id", e.currentTarget.value)} className="w-52 rounded-xl border-2 border-ink bg-panel px-3 py-1.5 font-mono text-sm" />
+          </label>
         }
       />
-      <Card>
-        <Async q={q}>
-          {(cases) =>
-            cases.length === 0 ? (
-              <Empty>No cases match. Start a run on Live Hive, or clear the filters.</Empty>
-            ) : (
-              <div className="overflow-x-auto">
-                <table className="w-full text-sm">
-                  <thead className="text-left text-xs text-dim">
-                    <tr className="[&>th]:pb-3 [&>th]:font-medium">
-                      <th>Case</th><th>Account</th><th>Decision</th><th className="w-44">Risk at opening</th><th>Review</th><th>Opened (simulated time)</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {cases.map((c) => {
-                      const t = actionTone(c.action);
-                      return (
-                        <tr key={c.case_id} className="border-t border-line transition-colors hover:bg-white/[0.03] [&>td]:py-3 [&>td]:pr-4">
-                          <td><Link className="font-mono text-accent underline-offset-2 hover:underline" href={`/cases/${c.case_id}`}>{c.case_id}</Link></td>
-                          <td className="font-mono">{c.user_id}</td>
-                          <td>
-                            <span className="flex items-center gap-2">
-                              <span className={`font-medium ${tone[t]}`}>{c.action ? ACTION_WORDS[c.action] : "Pending"}</span>
-                              <ActionBadge action={c.action} />
-                            </span>
-                          </td>
-                          <td>
-                            <span className="flex items-center gap-2">
-                              <span className="w-9 tabular-nums">{c.risk_at_open.toFixed(2)}</span>
-                              <span className="h-1.5 w-24 overflow-hidden rounded-full bg-line" aria-hidden>
-                                <span className={`block h-full rounded-full ${bar[t]}`} style={{ width: `${Math.min(1, c.risk_at_open) * 100}%` }} />
+      <div role="group" aria-label="Status" className="mb-5 flex flex-wrap items-center gap-2">
+        {STATUSES.map((s) => {
+          const on = s === status;
+          return (
+            <button
+              key={s}
+              type="button"
+              aria-pressed={on}
+              onClick={() => setParam("status", s)}
+              className={`rounded-full border-2 px-3.5 py-1 text-sm font-bold transition-colors ${on ? "border-ink bg-ink text-white" : "border-ink/25 bg-panel hover:border-ink"}`}
+            >
+              {s ? STATUS_WORDS[s] : "All"}
+            </button>
+          );
+        })}
+      </div>
+      <Async q={q}>
+        {(cases) => (
+          <div className="space-y-5">
+            {cases.length > 0 && <Tally cases={cases} />}
+            <Card className="!p-0 overflow-hidden">
+              {cases.length === 0 ? (
+                <Empty>No cases here. Start a run on Live Hive, or clear the filters.</Empty>
+              ) : (
+                <div className="overflow-x-auto">
+                  <table className="w-full text-sm">
+                    <thead className="border-b-2 border-ink bg-bg text-left text-xs">
+                      <tr className="[&>th]:px-5 [&>th]:py-3 [&>th]:font-bold">
+                        <th>Case</th><th>Account</th><th>Decision</th><th className="w-60">Risk</th><th>Review</th><th>Opened (sim)</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {cases.map((c) => {
+                        const t = actionTone(c.action);
+                        return (
+                          <tr key={c.case_id} className="border-t border-line transition-colors hover:bg-warn/25 [&>td]:px-5 [&>td]:py-3">
+                            <td><Link className="font-mono font-semibold text-accent underline-offset-2 hover:underline" href={`/cases/${c.case_id}`}>{c.case_id}</Link></td>
+                            <td className="font-mono">{c.user_id}</td>
+                            <td>
+                              <span className="flex items-center gap-2">
+                                <ActionBadge action={c.action} />
+                                <span className="font-semibold">{c.action ? ACTION_WORDS[c.action] : "Pending"}</span>
                               </span>
-                            </span>
-                          </td>
-                          <td className="text-dim">{STATUS_WORDS[c.status] ?? c.status}</td>
-                          <td className="text-dim">{simTime(c.opened_at, c.day)}</td>
-                        </tr>
-                      );
-                    })}
-                  </tbody>
-                </table>
-              </div>
-            )
-          }
-        </Async>
-      </Card>
+                            </td>
+                            <td>
+                              <span className="flex items-center gap-3">
+                                <span className="w-9 font-bold tabular-nums">{c.risk_at_open.toFixed(2)}</span>
+                                <Bar value={c.risk_at_open} tone={t} className="w-36" />
+                              </span>
+                            </td>
+                            <td><Badge tone={STATUS_TONE[c.status] ?? "dim"}>{STATUS_WORDS[c.status] ?? c.status}</Badge></td>
+                            <td className="text-dim">{simTime(c.opened_at, c.day)}</td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </Card>
+          </div>
+        )}
+      </Async>
     </>
   );
 }
