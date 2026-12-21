@@ -312,6 +312,11 @@ def test_metrics_selflearning_bench(
         (tmp_path / "runs" / f"{name}.json").write_text(json.dumps(rec))
     b = BenchSummary.model_validate(client.get("/bench/summary").json())
     assert b.returning_stopped == {"baseline": [0], "meko": [3, 4]}  # per valid seed, in seed order
+    assert b.benign_check is None
+    check = {"mean": 27.8, "baseline_mean": 23.8, "passed": False}
+    (tmp_path / "benign_check.json").write_text(json.dumps(check))
+    b = BenchSummary.model_validate(client.get("/bench/summary").json())
+    assert b.benign_check == check
 
 
 def test_run_stream_order(client: TestClient) -> None:

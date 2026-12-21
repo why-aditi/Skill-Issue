@@ -165,6 +165,7 @@ export interface BenchSummary {
   reproduce: string;
   returning_stopped?: Record<string, number[]>; // per valid seed
   returning_total?: number;
+  benign_check?: { mean: number; baseline_mean: number; passed: boolean; seeds: number[] } | null;
 }
 
 export interface SelfLearnOut {

@@ -92,6 +92,41 @@ test("Reveal toggle persists and shows campaign badges", async ({ page }) => {
   await expect(page.getByLabel("Reveal ground truth")).toBeChecked();
 });
 
+test("Results: seed count and the benign check, reported as it came out", async ({ page }) => {
+  await page.goto("/results");
+  await expect(page.getByText("Mean ± std over 10 seeded runs each.")).toBeVisible();
+  await expect(page.getByTestId("benign-check")).toContainText("FAIL");
+  await expect(page.getByTestId("benign-check")).toContainText("Meko stepped up 27.8 benign accounts a seed, the baseline 23.8");
+});
+
+test.describe("read-only demo (built without a demo token)", () => {
+  test.use({ readOnly: true });
+
+  test("Live Hive shows the recorded-run banner instead of run controls", async ({ page }) => {
+    await page.goto("/");
+    await expect(page.getByTestId("read-only-banner")).toContainText("e2e_8a826c26");
+    await expect(page.getByRole("button", { name: "Start run" })).toHaveCount(0);
+    await expect(page.getByTestId("lane-login").getByRole("link", { name: "cases" })).toHaveAttribute("href", "/cases");
+    await page.getByRole("link", { name: "Open the cases" }).click();
+    await expect(page).toHaveURL(/\/cases$/);
+  });
+
+  test("Case page: Confirm and Dismiss are off, with a note", async ({ page }) => {
+    await page.goto("/cases/case_1");
+    await expect(page.getByRole("button", { name: "Confirm" })).toBeDisabled();
+    await expect(page.getByRole("button", { name: "Dismiss" })).toBeDisabled();
+    await expect(page.getByTestId("read-only-note")).toBeVisible();
+  });
+
+  test("Approvals: Approve and Reject are off, with a note", async ({ page }) => {
+    await page.goto("/patterns");
+    const draft = page.getByTestId("draft-pat_2");
+    await expect(draft.getByRole("button", { name: "Approve" })).toBeDisabled();
+    await expect(draft.getByRole("button", { name: "Reject" })).toBeDisabled();
+    await expect(page.getByTestId("read-only-note")).toBeVisible();
+  });
+});
+
 for (const width of [1280, 1920])
   for (const path of ["/", "/cases", "/cases/case_1", "/patterns", "/memory", "/results"])
     test(`no horizontal overflow at ${width}px on ${path}`, async ({ page }) => {
